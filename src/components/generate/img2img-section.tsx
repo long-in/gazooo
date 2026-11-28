@@ -24,6 +24,7 @@ import { useEngineStore } from "@/stores/engine-store";
 import { useFormStore } from "@/stores/form-store";
 
 import { Field, SliderNumber } from "./fields";
+import { ImageDropZone } from "./image-drop-zone";
 import { imageSrc } from "@/lib/image-src";
 
 const NO_PREPROCESSORS: Preprocessor[] = [];
@@ -76,12 +77,17 @@ export function Img2imgSection({ error }: { error: (field: string) => string | n
   }, [imagePath, t]);
   const shown = imagePath ? info : null;
 
+  /** 取り込んだ画像を元画像にする(ファイル選択・ドロップで共通)。 */
+  function register(img: InputImage) {
+    setInfo(img);
+    setImg2imgImage(img.path, img.width, img.height);
+  }
+
   async function pick(): Promise<InputImage | null> {
     try {
       const img = await inputImagePick();
       if (!img) return null; // キャンセル
-      setInfo(img);
-      setImg2imgImage(img.path, img.width, img.height);
+      register(img);
       return img;
     } catch (e) {
       toast.error(errorMessage(toAppError(e)));
@@ -120,32 +126,38 @@ export function Img2imgSection({ error }: { error: (field: string) => string | n
         <div className="mt-3 flex flex-col gap-3">
           <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">{t("generate.img2img.promptHint")}</p>
 
-          <Field label={t("generate.img2img.image")} error={error("img2img.image")} hint={t("generate.img2img.galleryHint")}>
-            <div className="flex items-center gap-3">
-              {shown ? (
-                <img
-                  src={imageSrc(shown.filePath)}
-                  alt={t("generate.img2img.image")}
-                  className="size-20 shrink-0 rounded-md border bg-muted/30 object-contain"
-                />
-              ) : (
-                <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed p-1 text-center text-[11px] text-muted-foreground">
-                  {t("generate.img2img.noImage")}
-                </div>
-              )}
-              <div className="flex flex-col items-start gap-1">
-                <Button type="button" variant="outline" size="sm" onClick={() => void pick()}>
-                  {imagePath ? t("generate.img2img.change") : t("generate.img2img.pick")}
-                </Button>
-                {shown && (
-                  <span className="text-xs text-muted-foreground">
-                    {shown.width}×{shown.height}
-                  </span>
+          <ImageDropZone
+            multiple={false}
+            room={() => 1}
+            onImages={([img]) => register(img)}
+          >
+            <Field label={t("generate.img2img.image")} error={error("img2img.image")} hint={t("generate.img2img.galleryHint")}>
+              <div className="flex items-center gap-3">
+                {shown ? (
+                  <img
+                    src={imageSrc(shown.filePath)}
+                    alt={t("generate.img2img.image")}
+                    className="size-20 shrink-0 rounded-md border bg-muted/30 object-contain"
+                  />
+                ) : (
+                  <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed p-1 text-center text-[11px] text-muted-foreground">
+                    {t("generate.img2img.noImage")}
+                  </div>
                 )}
+                <div className="flex flex-col items-start gap-1">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void pick()}>
+                    {imagePath ? t("generate.img2img.change") : t("generate.img2img.pick")}
+                  </Button>
+                  {shown && (
+                    <span className="text-xs text-muted-foreground">
+                      {shown.width}×{shown.height}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-            {sizeInexact && <p className="text-xs text-muted-foreground">{t("generate.img2img.sizeNote")}</p>}
-          </Field>
+              {sizeInexact && <p className="text-xs text-muted-foreground">{t("generate.img2img.sizeNote")}</p>}
+            </Field>
+          </ImageDropZone>
 
           <Field
             label={t("generate.img2img.denoise")}

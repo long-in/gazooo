@@ -8,6 +8,36 @@ beforeEach(() => {
   useFormStore.setState({ params: defaultParams("sdxl"), count: 1, hydrated: false });
 });
 
+describe("form-store の <image1> の複数指定", () => {
+  const images = ["a", "b"].map((n) => ({ path: `inputs/${n}.png`, width: 1024, height: 1024 }));
+  const filled = () => {
+    useFormStore.setState({ params: defaultParams("qwen_image"), referenceExtraTargets: [] });
+    useFormStore.getState().addReferenceTargets(images);
+    expect(useFormStore.getState().referenceExtraTargets).toEqual(["inputs/b.png"]);
+  };
+
+  it("再現・プリセットの適用・すべて初期化で追加分を空にする", () => {
+    for (const reset of [
+      () => useFormStore.getState().loadParams(defaultParams("qwen_image")),
+      () => useFormStore.getState().applyPreset(defaultParams("qwen_image")),
+      () => useFormStore.getState().resetAll(),
+    ]) {
+      filled();
+      reset();
+      expect(useFormStore.getState().referenceExtraTargets).toEqual([]);
+    }
+  });
+
+  it("参照画像を切っても一覧を残し、先頭を外すと次の画像が先頭になる", () => {
+    filled();
+    useFormStore.getState().setReferenceEnabled(false);
+    expect(useFormStore.getState().referenceExtraTargets).toEqual(["inputs/b.png"]);
+    useFormStore.getState().removeReferenceImage(0);
+    expect(useFormStore.getState().params.reference?.images).toEqual(["inputs/b.png"]);
+    expect(useFormStore.getState().referenceExtraTargets).toEqual([]);
+  });
+});
+
 describe("form-store.loadParams", () => {
   it("画像のパラメータを読み込み、シードは固定にして復元済みにする", () => {
     const saved = { ...defaultParams("flux_gguf"), prompt: "a cat", seed: 123, seedRandomize: true };

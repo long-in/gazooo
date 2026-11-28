@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, BookmarkCheck, Download, Images, type LucideIcon, Moon, Settings, Sparkles, Sun } from "lucide-react";
+import { ArrowRightLeft, BookmarkCheck, Download, Images, type LucideIcon, Moon, ScanFace, Settings, Sparkles, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -25,6 +25,7 @@ const NAV_ITEMS: { href: string; labelKey: MessageKey; icon: LucideIcon }[] = [
   { href: "/presets", labelKey: "nav.presets", icon: BookmarkCheck },
   { href: "/models", labelKey: "nav.models", icon: Download },
   { href: "/convert", labelKey: "nav.convert", icon: ArrowRightLeft },
+  { href: "/faces", labelKey: "nav.faces", icon: ScanFace },
   { href: "/settings", labelKey: "nav.settings", icon: Settings },
 ];
 

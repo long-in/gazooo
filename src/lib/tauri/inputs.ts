@@ -16,6 +16,24 @@ export const inputImagePick = () => invoke<InputImage | null>("input_image_pick"
 /** 複数の画像を選んで取り込む(顔の入れ替えの対象画像。docs/42 §3)。キャンセルされたら空。 */
 export const inputImagePickMany = () => invoke<InputImage[]>("input_image_pick_many");
 
+/** `input_image_import_drop` の結果(docs/55 §3.3)。 */
+export interface DropImport {
+  images: InputImage[];
+  /** 取り込めなかったファイル。`name` はファイル名だけ。 */
+  failed: { name: string; message: string }[];
+  /** 飛ばしたフォルダの数。 */
+  folders: number;
+  /** 上限のため取り込まなかったファイルの数。 */
+  overflow: number;
+}
+
+/** 画像の指定欄が画面にある間だけ、ドロップを受け付ける。 */
+export const inputImageSetDropAccepting = (on: boolean) => invoke<void>("input_image_set_drop_accepting", { on });
+
+/** `input://drop` で届いたドロップを取り込む(パスは Rust 側が持つ)。 */
+export const inputImageImportDrop = (dropId: string, max: number) =>
+  invoke<DropImport>("input_image_import_drop", { dropId, max });
+
 export const inputImageFromGallery = (imageId: string) =>
   invoke<InputImage>("input_image_from_gallery", { imageId });
 

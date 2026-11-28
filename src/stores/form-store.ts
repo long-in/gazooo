@@ -21,11 +21,14 @@ import { defaultInpaint, sizeForImage } from "@/lib/generation/inpaint";
 import type { WorkTab } from "@/lib/generation/work-tab";
 import { addTargets, targetsFromParams, withFaceSwap, withFaceSwapEnabled } from "@/lib/generation/face-swap";
 import {
+  canMoveReferenceImage,
   withReferenceEnabled,
   withReferenceImageAdded,
   withReferenceImageMoved,
-  withReferenceImageRemoved,
   withReferenceResolution,
+  withReferenceSlotRemoved,
+  withReferenceTargetRemoved,
+  withReferenceTargetsAdded,
 } from "@/lib/generation/reference";
 import { applyChanges, usableChanges } from "@/lib/generation/suggestions";
 import { useModelsStore } from "@/stores/models-store";
@@ -51,6 +54,8 @@ interface FormState {
   count: number;
   /** 顔の入れ替えの対象画像("inputs/<uuid>.png")。ジョブは 1 枚ずつ投入する(docs/42 §4.3)。下書きには保存しない。 */
   faceSwapTargets: string[];
+  /** 参照画像の 2 枚目以降の `<image1>`(1 枚目は `params.reference.images[0]`。docs/54)。下書きには保存しない。 */
+  referenceExtraTargets: string[];
   hydrated: boolean;
   /** 直近に適用した AI の提案を元に戻すための値(適用した項目の元の値だけ)。 */
   suggestionUndo: SuggestedChanges | null;
@@ -82,7 +87,14 @@ interface FormState {
   setReferenceEnabled: (enabled: boolean) => void;
   /** 参照画像を末尾に足す(上限 4 枚)。1 枚目を足すときは生成サイズを画像に合わせる。 */
   addReferenceImage: (path: string, width: number, height: number) => void;
+  /** `reference.images` の `index` 番目を外す(先頭は、ほかの `<image1>` があればそれが先頭になる)。 */
   removeReferenceImage: (index: number) => void;
+  /** `<image1>` の末尾に足す。上限を超えて取り込めなかった枚数を返す。 */
+  addReferenceTargets: (images: { path: string; width: number; height: number }[]) => number;
+  /** `<image1>` の一覧の `index` 番目を外す。 */
+  removeReferenceTarget: (index: number) => void;
+  /** `<image1>` を先頭の 1 枚だけにする。 */
+  keepFirstReferenceTarget: () => void;
   moveReferenceImage: (index: number, delta: -1 | 1) => void;
   setReferenceResolution: (resolution: number) => void;
   /** 顔の入れ替え(Qwen-Image 2.1。docs/42)を切り替える。入れると参照画像つき生成は切り、雛形・ステップ等を既定にする。 */
@@ -120,10 +132,17 @@ interface FormState {
   applyModels: (models: EngineModels | null) => void;
 }
 
+const toReferenceState = (s: FormState) => ({ params: s.params, extraTargets: s.referenceExtraTargets });
+const fromReferenceState = (r: { params: GenerationParams; extraTargets: string[] }) => ({
+  params: r.params,
+  referenceExtraTargets: r.extraTargets,
+});
+
 export const useFormStore = create<FormState>((set, get) => ({
   params: defaultParams("sdxl"),
   count: 1,
   faceSwapTargets: [],
+  referenceExtraTargets: [],
   workTab: "text",
   hydrated: false,
   suggestionUndo: null,
@@ -204,9 +223,26 @@ export const useFormStore = create<FormState>((set, get) => ({
   addReferenceImage: (path, width, height) =>
     set((s) => ({ params: withReferenceImageAdded(s.params, path, width, height) })),
 
-  removeReferenceImage: (index) => set((s) => ({ params: withReferenceImageRemoved(s.params, index) })),
+  removeReferenceImage: (index) =>
+    set((s) => fromReferenceState(withReferenceSlotRemoved(toReferenceState(s), index))),
 
-  moveReferenceImage: (index, delta) => set((s) => ({ params: withReferenceImageMoved(s.params, index, delta) })),
+  addReferenceTargets: (images) => {
+    const next = withReferenceTargetsAdded(toReferenceState(get()), images);
+    set(fromReferenceState(next));
+    return next.dropped;
+  },
+
+  removeReferenceTarget: (index) =>
+    set((s) => fromReferenceState(withReferenceTargetRemoved(toReferenceState(s), index))),
+
+  keepFirstReferenceTarget: () => set({ referenceExtraTargets: [] }),
+
+  moveReferenceImage: (index, delta) =>
+    set((s) => {
+      const count = s.params.reference?.images.length ?? 0;
+      if (!canMoveReferenceImage(count, s.referenceExtraTargets.length, index, delta)) return s;
+      return { params: withReferenceImageMoved(s.params, index, delta) };
+    }),
 
   setReferenceResolution: (resolution) => set((s) => ({ params: withReferenceResolution(s.params, resolution) })),
 
@@ -241,14 +277,25 @@ export const useFormStore = create<FormState>((set, get) => ({
   resetNegative: () => set((s) => ({ params: { ...s.params, negativePrompt: defaultNegative(s.params.model.kind) } })),
 
   resetAll: () =>
-    set((s) => ({ params: resetParams(s.params), count: 1, faceSwapTargets: [], suggestionUndo: null })),
+    set((s) => ({
+      params: resetParams(s.params),
+      count: 1,
+      faceSwapTargets: [],
+      referenceExtraTargets: [],
+      suggestionUndo: null,
+    })),
 
   setKind: (kind) => set((s) => ({ params: switchKind(s.params, kind) })),
 
   setCount: (count) => set({ count }),
 
   applyPreset: (params) =>
-    set({ params: restoreParams(params), faceSwapTargets: targetsFromParams(params), hydrated: true }),
+    set({
+      params: restoreParams(params),
+      faceSwapTargets: targetsFromParams(params),
+      referenceExtraTargets: [],
+      hydrated: true,
+    }),
 
   applyRecommended: (patch, models) =>
     set((s) => ({ params: autofill({ ...s.params, ...patch }, models, catalogNow()) })),
@@ -266,6 +313,7 @@ export const useFormStore = create<FormState>((set, get) => ({
     set({
       params: { ...restoreParams(params), seedRandomize: false },
       faceSwapTargets: targetsFromParams(params),
+      referenceExtraTargets: [],
       hydrated: true,
     }),
 

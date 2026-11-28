@@ -369,6 +369,9 @@ export function LibraryStrip() {
                   <Button type="button" size="sm" variant="ghost" className={menuItem} onClick={() => void actions.setAsQwenReference(selectedImage)}>
                     {t("gallery.useAsQwenReference")}
                   </Button>
+                  <Button type="button" size="sm" variant="ghost" className={menuItem} onClick={() => void actions.setAsQwenReferenceTarget(selectedImage)}>
+                    {t("gallery.useAsQwenReferenceTarget")}
+                  </Button>
                   <Button type="button" size="sm" variant="ghost" className={menuItem} onClick={() => void actions.setAsFaceSwapTarget(selectedImage)}>
                     {t("gallery.useAsFaceSwapTarget")}
                   </Button>

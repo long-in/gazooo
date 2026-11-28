@@ -38,6 +38,8 @@ import { useFormStore } from "@/stores/form-store";
 import { useJobStore } from "@/stores/job-store";
 import { useTaggerStore } from "@/stores/tagger-store";
 
+import { ImageDropZone } from "./image-drop-zone";
+
 /**
  * 「画像からタグを作る」(docs/39 §4.1)。画像を ComfyUI のタガーで解析し、結果のタグ列を
  * 確認・編集したうえで、プロンプト欄へ「置き換え」または「末尾に追加」で入れる。
@@ -240,32 +242,39 @@ function ImageTagDialogBody() {
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
-          <div className="flex items-center gap-3">
-            {image ? (
-              <img
-                src={imageSrc(image.filePath)}
-                alt=""
-                className="size-20 shrink-0 rounded-md border bg-muted/30 object-cover"
-              />
-            ) : (
-              <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
-                {t("tagger.noImage")}
-              </div>
-            )}
-            <Button type="button" variant="outline" size="sm" disabled={running} onClick={() => void pick()}>
-              {image ? t("tagger.change") : t("tagger.pickFile")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={running}
-              aria-expanded={showGallery}
-              onClick={() => setShowGallery((v) => !v)}
-            >
-              {t("tagger.pickGallery")}
-            </Button>
-          </div>
+          <ImageDropZone
+            multiple={false}
+            room={() => 1}
+            onImages={([img]) => useTaggerStore.getState().setImage(img)}
+            disabled={running}
+          >
+            <div className="flex items-center gap-3">
+              {image ? (
+                <img
+                  src={imageSrc(image.filePath)}
+                  alt=""
+                  className="size-20 shrink-0 rounded-md border bg-muted/30 object-cover"
+                />
+              ) : (
+                <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+                  {t("tagger.noImage")}
+                </div>
+              )}
+              <Button type="button" variant="outline" size="sm" disabled={running} onClick={() => void pick()}>
+                {image ? t("tagger.change") : t("tagger.pickFile")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={running}
+                aria-expanded={showGallery}
+                onClick={() => setShowGallery((v) => !v)}
+              >
+                {t("tagger.pickGallery")}
+              </Button>
+            </div>
+          </ImageDropZone>
           {showGallery && !running && <GalleryPicker onError={(m) => setError(m)} />}
 
           <div>

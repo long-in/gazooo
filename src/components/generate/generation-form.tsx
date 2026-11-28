@@ -37,7 +37,7 @@ import {
 import { faceSwapJobs, faceSwapReady, supportsFaceSwap } from "@/lib/generation/face-swap";
 import { img2imgReady } from "@/lib/generation/img2img";
 import { inpaintReady } from "@/lib/generation/inpaint";
-import { referenceReady, supportsReference } from "@/lib/generation/reference";
+import { referenceJobs, referenceReady, referenceTargets, supportsReference } from "@/lib/generation/reference";
 import type { MessageKey } from "@/lib/i18n";
 import { useErrorMessage, useT } from "@/lib/i18n/use-t";
 import { type CandidateBadge, candidateBadges } from "@/lib/models/profile";
@@ -288,6 +288,11 @@ export function GenerationForm() {
   const faceSwapOn = params.faceSwap?.enabled === true && supportsFaceSwap(kind);
   const needsFaceSwapImages = faceSwapOn && !faceSwapReady(params.faceSwap, faceSwapTargets);
   const faceSwapJobCount = faceSwapOn ? faceSwapTargets.length : 0;
+  // 参照画像の <image1> を複数指定しているときは、1 枚につき 1 ジョブ(docs/54)
+  const referenceExtraTargets = useFormStore((s) => s.referenceExtraTargets);
+  const referenceJobCount = referenceOn ? referenceTargets(params.reference, referenceExtraTargets).length : 0;
+  // 対象画像ごとに投入するときのジョブ数(0 なら、フォームの内容を 1 件として投入する)
+  const multiJobCount = faceSwapOn ? faceSwapJobCount : referenceJobCount > 1 ? referenceJobCount : 0;
   const sizeLocked = inpaintOn || img2imgOn || referenceOn || faceSwapOn;
 
   const ready =
@@ -317,10 +322,13 @@ export function GenerationForm() {
     setSubmitting(true);
     setFieldError(null);
     try {
-      if (faceSwapOn) {
-        // 顔の入れ替え: 対象画像ごとに 1 ジョブを投入する(docs/42 §4.3)。1 件の失敗で残りを止めない
+      if (multiJobCount > 0) {
+        // 顔の入れ替えと、参照画像の <image1> の複数指定: 対象画像ごとに 1 ジョブを投入する
+        // (docs/42 §4.3、docs/54 §3.2)。1 件の失敗で残りを止めない
         const composite = useEngineStore.getState().status?.features.faceSwapComposite === true;
-        const jobs = faceSwapJobs(params, faceSwapTargets, composite);
+        const jobs = faceSwapOn
+          ? faceSwapJobs(params, faceSwapTargets, composite)
+          : referenceJobs(params, referenceExtraTargets);
         let queued = 0;
         let firstError: unknown = null;
         for (const job of jobs) {
@@ -664,14 +672,9 @@ export function GenerationForm() {
         </label>
       </Field>
 
-      <details className="rounded-lg border p-3">
-        <summary className="cursor-pointer text-sm font-medium">{t("generate.advanced")}</summary>
-        <div className="mt-3">
-          <Field label={t("generate.batch")} htmlFor="batch" error={err("batchSize")} help={t("help.batch")}>
-            <NumberInput id="batch" value={params.batchSize} min={1} max={8} step={1} invalid={!!err("batchSize")} onChange={(n) => patch({ batchSize: Math.trunc(n) })} />
-          </Field>
-        </div>
-      </details>
+      <Field label={t("generate.batch")} htmlFor="batch" error={err("batchSize")} help={t("help.batch")}>
+        <NumberInput id="batch" value={params.batchSize} min={1} max={8} step={1} invalid={!!err("batchSize")} onChange={(n) => patch({ batchSize: Math.trunc(n) })} />
+      </Field>
         </Section>
       )}
       </div>
@@ -693,8 +696,8 @@ export function GenerationForm() {
         <Button type="submit" className="flex-1" disabled={!ready || submitting}>
           {submitting
             ? t("generate.submitting")
-            : faceSwapJobCount > 0
-              ? t("generate.faceSwap.submit").replace("{n}", String(faceSwapJobCount))
+            : multiJobCount > 0
+              ? t("generate.faceSwap.submit").replace("{n}", String(multiJobCount))
               : t("generate.submit")}
         </Button>
       </div>

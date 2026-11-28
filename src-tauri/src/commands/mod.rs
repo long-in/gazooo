@@ -5,6 +5,7 @@ pub mod debug;
 pub mod engine;
 pub mod engine_install;
 pub mod engine_process;
+pub mod faces;
 pub mod images;
 pub mod inputs;
 pub mod jobs;

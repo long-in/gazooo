@@ -2,7 +2,7 @@
 
 import { ThemeProvider, useTheme } from "next-themes";
 import { toast } from "sonner";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useRef } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
 import { UserGate } from "@/components/users/user-gate";
@@ -66,9 +66,12 @@ function SettingsBootstrap() {
     void load();
   }, [load]);
 
+  // next-themes の setTheme は表示テーマが変わるたびに作り直される。依存に入れると、
+  // ナビの一時的な切り替え(docs/52 §3)の直後に設定の値へ戻ってしまうため、設定が変わったときだけ反映する。
+  const applyTheme = useEffectEvent(setTheme);
   useEffect(() => {
-    setTheme(theme);
-  }, [theme, setTheme]);
+    applyTheme(theme);
+  }, [theme]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -93,15 +96,16 @@ function SettingsBootstrap() {
 function GateSettings() {
   const { setTheme } = useTheme();
   const language = useLanguage();
+  const applyTheme = useEffectEvent(setTheme);
 
   useEffect(() => {
     void settingsGet("global")
       .then((settings) => {
         useSettingsStore.setState({ settings });
-        setTheme(settings.theme);
+        applyTheme(settings.theme);
       })
       .catch(() => {});
-  }, [setTheme]);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;

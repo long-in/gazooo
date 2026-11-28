@@ -371,3 +371,89 @@ type SettingsPatch = Partial<Settings>;
 - `settings_get`・`assistant_status`・`assistant_prompt_*`・`translate_status`・`convert_settings_*`・`convert_pick_output_dir` に任意の引数 `scope` を、`settings_update`・`assistant_update`・`translate_update` の `patch` に `scope` を追加した。読み取りの `"global"` は全体の値、省略時は実際に使う値。書き込みの省略時は個別。個人の項目は `scope` に関係なくユーザーに保存する。
 - `settings_get({ scope: "global" })` は、ログイン前も呼べる。
 - `Settings` に `imagesRoot` を追加した。
+
+## 追記(v0.54・承認済み・一部実装済み): 顔で分類(53)
+
+段階 B・C・F で実装したコマンドを示す。フォルダへの書き出しは段階 D で追加する。
+
+| コマンド | 引数 | 戻り値 |
+|---|---|---|
+| `faces_status` | – | `FacesStatus` |
+| `faces_model_download` | – | –(ONNX Runtime とモデルのうち足りないものを取得する。進捗と結果は `faces://model`) |
+| `faces_model_cancel` | – | –(途中のファイルは残し、次回は続きから取得する) |
+| `faces_pick_input_dir` | – | `FacesInput \| null`(ダイアログは Rust 側。キャンセルは `null`) |
+| `faces_analyze` | – | `runId`(直前に選んだフォルダを解析する。前の結果は破棄する) |
+| `faces_cancel` | `{ runId }` | – |
+| `faces_discard` | – | –(解析を止め、対象フォルダと結果を破棄する) |
+| `faces_get_result` | – | `FacesResult \| null` |
+| `faces_regroup` | `{ strictness }`(0.30〜0.50) | `FacesResult` |
+| `faces_thumbnail` | `{ runId; faceId }` | 顔の切り出し画像(JPEG のバイト列。`ArrayBuffer`) |
+| `faces_rename_group` | `{ runId; number; name }` | `FacesResult`(空の名前は番号の名前に戻す) |
+| `faces_merge_groups` | `{ runId; numbers }`(2 つ以上) | `FacesResult`(最も小さい番号にまとめる) |
+| `faces_move_faces` | `{ runId; faceIds; target }`。`target` は `{ kind: "group"; number }` か `{ kind: "unclassified" }` | `FacesResult`(空になったグループは消える) |
+| `faces_image_preview` | `{ runId; imageId }` | 写真(向きを反映し、長辺 1600px 以下の JPEG。`ArrayBuffer`) |
+| `faces_use_gallery` | `{ order: "newest" \| "oldest" }` | `FacesInput`(ログイン中のユーザーの未分類の画像を、最大 1 万枚、解析の対象にする) |
+| `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining }` |
+| `faces_assign` | `{ runId; plan }` | `FacesResult`(`assigned` に結果) |
+| `faces_assign_undo` | `{ runId }` | `{ outcome: { restored; deletedProjects; keptProjects }; result: FacesResult }` |
+
+```ts
+type FacesStatus = {
+  modelInstalled: boolean;                    // ONNX Runtime とモデルがそろっている
+  vcRuntime: { ok: boolean; found: string | null; required: string; installerUrl: string };  // ok が false なら解析できない。Windows 以外は常に true
+  downloadBytes: number;                      // これから取得する量(そろっていれば 0)
+  modelDownload: FacesModelProgress | null;   // 取得中だけ
+  input: FacesInput | null;
+  running: FacesProgress | null;
+  hasResult: boolean;
+};
+type FacesInput = {
+  source: "folder" | "gallery"; dir: string; images: number; subDirs: number; tooMany: boolean;
+  excluded: number;                           // ギャラリーで、上限を超えて対象外になる枚数
+};
+type FaceGroupPlan = {                        // 指定のないグループは振り分けない
+  number: number;
+  target: { kind: "new"; name: string } | { kind: "existing"; projectId: string } | { kind: "none" };
+};
+type FacesProgress = { runId: string; done: number; total: number; faces: number };
+type FacesFinished = { runId: string; outcome: "done" | "cancelled" | "failed"; error: string | null };
+type FacesModelProgress = {
+  phase: "downloading" | "verifying" | "done" | "cancelled" | "failed";
+  received: number; total: number; bytesPerSec: number | null;
+  error: { code: string; message: string } | null;
+};
+type FacesResult = {
+  runId: string; inputDir: string; strictness: number;
+  source: "folder" | "gallery";
+  assigned: { createdProjects: number; existingProjects: number; moved: number; unchanged: number } | null;
+  groups: { number: number; name: string | null; faceIds: number[] }[];  // 分けた直後は 2 個以上で、多い順に number が 1 から。修正しても number は変わらない
+  edited: boolean;                                  // 手で修正した(分け直すと消える)
+  unclassified: number[];                           // 1 個だけの顔の faceId
+  images: { id: number; name: string; width: number; height: number; faceIds: number[] }[];  // name は相対パス。顔なしは faceIds が空
+  faces: { id: number; imageId: number; bbox: [number, number, number, number] }[];  // 元の画像の px(左・上・右・下)
+  failed: { name: string; error: string }[];
+};
+```
+
+- 画像の `width`・`height` は、EXIF の向きを反映した後の値。
+- `name` が `null` のグループの名前(`人物01` など)は、`number` からフロントが作る。名前は 1〜60 文字で、大文字・小文字だけ違う名前の重複と、`_未分類`・`_顔なし` は使えない。
+- 同じ `strictness` での `faces_regroup` は、手での修正を残す。
+- `faces_image_preview` は、解析の後に変わった・削除されたファイルを `VALIDATION` にする。
+- イベント: `faces://progress`(`FacesProgress`。間引いて送る)・`faces://finished`(`FacesFinished`)・`faces://model`(`FacesModelProgress`)。破棄した解析のイベントは送らない。
+- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
+- ログアウトすると、解析を止めて結果を破棄する。
+- `faces_assign` は 1 つのトランザクションで行い、実行の時点で未分類の画像だけを移す。成功すると、プロジェクトごとに `image://moved`、続けて `project://changed` を送る。取り消し(`projectId: null`)も同じ。
+- 振り分けた結果は、取り消すまで、再実行・分け直し・修正を `VALIDATION`(`details.field = "analysis"`)にする。
+- 振り分け先の誤りは `VALIDATION`(`details.field = "plan" | "name"`)か `PROJECT_NOT_FOUND`。
+
+## 追記(v0.55): 画像指定欄のドラッグ&ドロップ(設計: 55)
+
+| 種別 | 名前 | 内容 |
+|---|---|---|
+| コマンド | `input_image_set_drop_accepting` | `{ on: boolean }`。画像の指定欄が画面にある間だけ `true`。`false` にすると保持中のドロップを破棄する |
+| コマンド | `input_image_import_drop` | `{ dropId: string, max: number }` → `{ images: InputImage[], failed: { name: string, message: string }[], folders: number, overflow: number }`。ファイル名の順に取り込む。`max` は 1〜50 に丸める。保存先の移行中は断る |
+| イベント | `input://drag` | `{ phase: "over" \| "leave", x: number, y: number }`(座標は物理ピクセル) |
+| イベント | `input://drop` | `{ dropId: string, x: number, y: number }` |
+
+- ファイルのパスはフロントエンドに渡さない・受け取らない。Rust は直近 1 回分のドロップだけをメモリに保持し、取り込みは 1 回限り。
+- 古い・不明な `dropId` は `VALIDATION`(`details.field = "dropId"`)。`failed[].name` はファイル名だけ。

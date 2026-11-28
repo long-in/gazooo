@@ -70,7 +70,7 @@ pub struct ProjectService {
     sink: Arc<dyn EventSink>,
 }
 
-fn check_name(name: &str) -> AppResult<String> {
+pub(crate) fn check_name(name: &str) -> AppResult<String> {
     let name = name.trim().to_owned();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(AppError::validation(

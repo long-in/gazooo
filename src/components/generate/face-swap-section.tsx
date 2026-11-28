@@ -28,6 +28,7 @@ import { useEngineStore } from "@/stores/engine-store";
 import { useFormStore } from "@/stores/form-store";
 
 import { Field } from "./fields";
+import { ImageDropZone } from "./image-drop-zone";
 
 const SIZES = Object.keys(REFERENCE_RESOLUTIONS) as ReferenceSize[];
 const QUALITIES = Object.keys(FACE_SWAP_STEPS) as FaceSwapQuality[];
@@ -93,12 +94,22 @@ export function FaceSwapSection({ error }: { error: (field: string) => string | 
     toast.warning(t("generate.faceSwap.imageMissing"));
   });
 
+  // 取り込んだ画像の登録(ファイル選択・ドロップで共通)
+  function registerFace(img: InputImage) {
+    setFaceInfos((m) => ({ ...m, [img.path]: img }));
+    useFormStore.getState().patchFaceSwap({ face: img.path });
+  }
+
+  function registerTargets(imgs: InputImage[]) {
+    setTargetInfos((m) => ({ ...m, ...Object.fromEntries(imgs.map((i) => [i.path, i])) }));
+    useFormStore.getState().addFaceSwapTargets(imgs.map((i) => i.path));
+  }
+
   async function pickFace() {
     try {
       const img = await inputImagePick();
       if (!img) return; // キャンセル
-      setFaceInfos((m) => ({ ...m, [img.path]: img }));
-      useFormStore.getState().patchFaceSwap({ face: img.path });
+      registerFace(img);
     } catch (e) {
       toast.error(errorMessage(toAppError(e)));
     }
@@ -108,8 +119,7 @@ export function FaceSwapSection({ error }: { error: (field: string) => string | 
     try {
       const imgs = await inputImagePickMany();
       if (imgs.length === 0) return;
-      setTargetInfos((m) => ({ ...m, ...Object.fromEntries(imgs.map((i) => [i.path, i])) }));
-      useFormStore.getState().addFaceSwapTargets(imgs.map((i) => i.path));
+      registerTargets(imgs);
     } catch (e) {
       toast.error(errorMessage(toAppError(e)));
     }
@@ -165,64 +175,23 @@ export function FaceSwapSection({ error }: { error: (field: string) => string | 
         <div className="mt-3 flex flex-col gap-3">
           <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">{t("generate.faceSwap.consent")}</p>
 
-          <Field label={t("generate.faceSwap.face")} error={error("faceSwap.face")} hint={t("generate.faceSwap.face.hint")}>
-            <div className="flex items-end gap-3">
-              {fs.face !== "" && (
-                <div className="relative">
-                  {faceInfos[fs.face] ? (
-                    <img
-                      src={imageSrc(faceInfos[fs.face].filePath)}
-                      alt={t("generate.faceSwap.face")}
-                      className="size-24 rounded-md border bg-muted/30 object-contain"
-                    />
-                  ) : (
-                    <div className="size-24 rounded-md border border-dashed" />
-                  )}
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="secondary"
-                    className="absolute -right-2 -top-2 rounded-full"
-                    aria-label={t("generate.faceSwap.remove")}
-                    title={t("generate.faceSwap.remove")}
-                    onClick={() => form.patchFaceSwap({ face: "" })}
-                  >
-                    <X />
-                  </Button>
-                </div>
-              )}
-              <Button type="button" variant="outline" size="sm" onClick={() => void pickFace()}>
-                {fs.face === "" ? t("generate.faceSwap.face.pick") : t("generate.faceSwap.face.change")}
-              </Button>
-            </div>
-            {faceInfos[fs.face] && isSmallFaceImage(faceInfos[fs.face]) && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                {t("generate.faceSwap.face.small")
-                  .replace("{w}", String(faceInfos[fs.face].width))
-                  .replace("{h}", String(faceInfos[fs.face].height))}
-              </p>
-            )}
-            <p className="text-xs text-muted-foreground">{t("generate.faceSwap.galleryHintFace")}</p>
-          </Field>
-
-          <Field
-            label={`${t("generate.faceSwap.targets")}(${targets.length})`}
-            error={error("faceSwap.target")}
-            hint={t("generate.faceSwap.targets.hint").replace("{max}", String(MAX_FACE_SWAP_TARGETS))}
+          <ImageDropZone
+            multiple={false}
+            room={() => 1}
+            onImages={([img]) => registerFace(img)}
           >
-            <ul className="flex flex-wrap gap-3">
-              {targets.map((path, i) => {
-                const info = targetInfos[path];
-                return (
-                  <li key={path} className="relative">
-                    {info ? (
+            <Field label={t("generate.faceSwap.face")} error={error("faceSwap.face")} hint={t("generate.faceSwap.face.hint")}>
+              <div className="flex items-end gap-3">
+                {fs.face !== "" && (
+                  <div className="relative">
+                    {faceInfos[fs.face] ? (
                       <img
-                        src={imageSrc(info.filePath)}
-                        alt={`${t("generate.faceSwap.targets")} ${i + 1}`}
-                        className="size-20 rounded-md border bg-muted/30 object-contain"
+                        src={imageSrc(faceInfos[fs.face].filePath)}
+                        alt={t("generate.faceSwap.face")}
+                        className="size-24 rounded-md border bg-muted/30 object-contain"
                       />
                     ) : (
-                      <div className="size-20 rounded-md border border-dashed" />
+                      <div className="size-24 rounded-md border border-dashed" />
                     )}
                     <Button
                       type="button"
@@ -231,29 +200,82 @@ export function FaceSwapSection({ error }: { error: (field: string) => string | 
                       className="absolute -right-2 -top-2 rounded-full"
                       aria-label={t("generate.faceSwap.remove")}
                       title={t("generate.faceSwap.remove")}
-                      onClick={() => form.removeFaceSwapTarget(i)}
+                      onClick={() => form.patchFaceSwap({ face: "" })}
                     >
                       <X />
                     </Button>
-                  </li>
-                );
-              })}
-              {targets.length < MAX_FACE_SWAP_TARGETS && (
-                <li>
-                  <Button type="button" variant="outline" className="size-20 flex-col gap-1" onClick={() => void pickTargets()}>
-                    <Plus />
-                    <span className="text-xs">{t("generate.faceSwap.targets.add")}</span>
-                  </Button>
-                </li>
+                  </div>
+                )}
+                <Button type="button" variant="outline" size="sm" onClick={() => void pickFace()}>
+                  {fs.face === "" ? t("generate.faceSwap.face.pick") : t("generate.faceSwap.face.change")}
+                </Button>
+              </div>
+              {faceInfos[fs.face] && isSmallFaceImage(faceInfos[fs.face]) && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {t("generate.faceSwap.face.small")
+                    .replace("{w}", String(faceInfos[fs.face].width))
+                    .replace("{h}", String(faceInfos[fs.face].height))}
+                </p>
               )}
-            </ul>
-            {targets.length > 0 && (
-              <Button type="button" variant="ghost" size="xs" className="self-start" onClick={() => form.clearFaceSwapTargets()}>
-                {t("generate.faceSwap.targets.clear")}
-              </Button>
-            )}
-            <p className="text-xs text-muted-foreground">{t("generate.faceSwap.galleryHintTarget")}</p>
-          </Field>
+              <p className="text-xs text-muted-foreground">{t("generate.faceSwap.galleryHintFace")}</p>
+            </Field>
+          </ImageDropZone>
+
+          <ImageDropZone
+            multiple
+            room={() => MAX_FACE_SWAP_TARGETS - useFormStore.getState().faceSwapTargets.length}
+            onImages={registerTargets}
+          >
+            <Field
+              label={`${t("generate.faceSwap.targets")}(${targets.length})`}
+              error={error("faceSwap.target")}
+              hint={t("generate.faceSwap.targets.hint").replace("{max}", String(MAX_FACE_SWAP_TARGETS))}
+            >
+              <ul className="flex flex-wrap gap-3">
+                {targets.map((path, i) => {
+                  const info = targetInfos[path];
+                  return (
+                    <li key={path} className="relative">
+                      {info ? (
+                        <img
+                          src={imageSrc(info.filePath)}
+                          alt={`${t("generate.faceSwap.targets")} ${i + 1}`}
+                          className="size-20 rounded-md border bg-muted/30 object-contain"
+                        />
+                      ) : (
+                        <div className="size-20 rounded-md border border-dashed" />
+                      )}
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="secondary"
+                        className="absolute -right-2 -top-2 rounded-full"
+                        aria-label={t("generate.faceSwap.remove")}
+                        title={t("generate.faceSwap.remove")}
+                        onClick={() => form.removeFaceSwapTarget(i)}
+                      >
+                        <X />
+                      </Button>
+                    </li>
+                  );
+                })}
+                {targets.length < MAX_FACE_SWAP_TARGETS && (
+                  <li>
+                    <Button type="button" variant="outline" className="size-20 flex-col gap-1" onClick={() => void pickTargets()}>
+                      <Plus />
+                      <span className="text-xs">{t("generate.faceSwap.targets.add")}</span>
+                    </Button>
+                  </li>
+                )}
+              </ul>
+              {targets.length > 0 && (
+                <Button type="button" variant="ghost" size="xs" className="self-start" onClick={() => form.clearFaceSwapTargets()}>
+                  {t("generate.faceSwap.targets.clear")}
+                </Button>
+              )}
+              <p className="text-xs text-muted-foreground">{t("generate.faceSwap.galleryHintTarget")}</p>
+            </Field>
+          </ImageDropZone>
 
           <Field label={t("generate.faceSwap.keepOutside")} hint={t("generate.faceSwap.keepOutside.hint")}>
             <div className="flex items-center gap-3">

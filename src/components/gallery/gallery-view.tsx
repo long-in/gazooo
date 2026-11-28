@@ -21,6 +21,7 @@ import { DeleteConfirm } from "./delete-confirm";
 import { DeleteNonFavorites } from "./delete-non-favorites";
 import { GalleryGrid } from "./gallery-grid";
 import { GalleryScopePanel } from "./gallery-scope-panel";
+import { OrganizeByFaceButton } from "./organize-by-face-button";
 import { GalleryViewer } from "./gallery-viewer";
 import { ImageDetailSheet } from "./image-detail-sheet";
 import { useBulkExport } from "./use-bulk-export";
@@ -173,6 +174,7 @@ export function GalleryView() {
             </Button>
           ))}
         </div>
+        {activeScope === "unassigned" && <OrganizeByFaceButton />}
         <DeleteNonFavorites scopeName={heading.name} searching={text.trim() !== ""} favoritesScope={activeScope === "favorites"} />
       </div>
 
