@@ -39,6 +39,7 @@ const BLOCKED_DURING_MIGRATION: &[&str] = &[
     "image_delete_non_favorite",
     "input_image_pick",
     "input_image_pick_many",
+    "input_image_import_drop",
     "input_image_from_gallery",
     "mask_save",
     "models_download_start",

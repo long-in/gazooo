@@ -17,6 +17,7 @@ import { useEngineStore } from "@/stores/engine-store";
 import { useFormStore } from "@/stores/form-store";
 
 import { Field, NumberInput, SliderNumber } from "./fields";
+import { ImageDropZone } from "./image-drop-zone";
 import { imageSrc } from "@/lib/image-src";
 
 const ASPECT_TOLERANCE = 0.02;
@@ -85,12 +86,17 @@ export function ControlnetSection({ error }: { error: (field: string) => string 
     }
   }, [cn, unit.model, controlnets]);
 
+  /** 取り込んだ画像を参照画像にする(ファイル選択・ドロップで共通)。 */
+  function register(img: InputImage) {
+    setInfo(img);
+    patchControlnetUnit({ image: img.path }, controlnets);
+  }
+
   async function pick() {
     try {
       const img = await inputImagePick();
       if (!img) return; // キャンセル
-      setInfo(img);
-      patchControlnetUnit({ image: img.path }, controlnets);
+      register(img);
     } catch (e) {
       toast.error(errorMessage(toAppError(e)));
     }
@@ -128,36 +134,42 @@ export function ControlnetSection({ error }: { error: (field: string) => string 
 
       {on && (
         <div className="mt-3 flex flex-col gap-3">
-          <Field
-            label={t("generate.cn.image")}
-            error={error("controlnet.units[0].image") ?? error("controlnet.units")}
-            hint={t("generate.cn.galleryHint")}
+          <ImageDropZone
+            multiple={false}
+            room={() => 1}
+            onImages={([img]) => register(img)}
           >
-            <div className="flex items-center gap-3">
-              {shown ? (
-                <img
-                  src={imageSrc(shown.filePath)}
-                  alt={t("generate.cn.image")}
-                  className="size-20 shrink-0 rounded-md border bg-muted/30 object-contain"
-                />
-              ) : (
-                <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed p-1 text-center text-[11px] text-muted-foreground">
-                  {t("generate.cn.noImage")}
-                </div>
-              )}
-              <div className="flex flex-col items-start gap-1">
-                <Button type="button" variant="outline" size="sm" onClick={() => void pick()}>
-                  {imagePath ? t("generate.cn.change") : t("generate.cn.pick")}
-                </Button>
-                {shown && (
-                  <span className="text-xs text-muted-foreground">
-                    {shown.width}×{shown.height}
-                  </span>
+            <Field
+              label={t("generate.cn.image")}
+              error={error("controlnet.units[0].image") ?? error("controlnet.units")}
+              hint={t("generate.cn.galleryHint")}
+            >
+              <div className="flex items-center gap-3">
+                {shown ? (
+                  <img
+                    src={imageSrc(shown.filePath)}
+                    alt={t("generate.cn.image")}
+                    className="size-20 shrink-0 rounded-md border bg-muted/30 object-contain"
+                  />
+                ) : (
+                  <div className="flex size-20 shrink-0 items-center justify-center rounded-md border border-dashed p-1 text-center text-[11px] text-muted-foreground">
+                    {t("generate.cn.noImage")}
+                  </div>
                 )}
+                <div className="flex flex-col items-start gap-1">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void pick()}>
+                    {imagePath ? t("generate.cn.change") : t("generate.cn.pick")}
+                  </Button>
+                  {shown && (
+                    <span className="text-xs text-muted-foreground">
+                      {shown.width}×{shown.height}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-            {aspectDiffers && <p className="text-xs text-muted-foreground">{t("generate.cn.crop")}</p>}
-          </Field>
+              {aspectDiffers && <p className="text-xs text-muted-foreground">{t("generate.cn.crop")}</p>}
+            </Field>
+          </ImageDropZone>
 
           <Field label={t("generate.cn.preprocessor")} htmlFor="cn-preprocessor">
             <Select

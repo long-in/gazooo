@@ -5,9 +5,10 @@
 //! - `params_json` には保存先からの相対パス(`inputs/<uuid>.png`)だけを持つ。
 //! - ファイルを読むときは、相対パスが `is_valid_input_path` を満たすものだけを保存先に結合する。
 
+use std::cmp::Ordering;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use image::{ImageFormat, ImageReader};
 use serde::Serialize;
@@ -182,15 +183,183 @@ fn store_png(root: &Path, png: Vec<u8>, width: u32, height: u32) -> AppResult<In
     })
 }
 
+/// 1 回のドロップで取り込む枚数の上限(docs/55 §3.3)。
+pub const MAX_DROP_IMAGES: usize = 50;
+
+/// ドロップされたファイルの一時保持(docs/55 §3.2)。メモリのみ・直近の 1 回分だけ。
+/// パスはここから外(フロントエンド)へ出さない。
+#[derive(Default)]
+pub struct DropHolder {
+    state: Mutex<DropState>,
+}
+
+#[derive(Default)]
+struct DropState {
+    accepting: bool,
+    pending: Option<(String, Vec<PathBuf>)>,
+}
+
+impl DropHolder {
+    fn lock(&self) -> MutexGuard<'_, DropState> {
+        // 保持するのは単純な値だけで、途中で壊れる状態は無いので、毒化していても使い続ける
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 受け付けの開始・終了。終了すると、保持しているパスを破棄する。
+    pub fn set_accepting(&self, on: bool) {
+        let mut s = self.lock();
+        s.accepting = on;
+        if !on {
+            s.pending = None;
+        }
+    }
+
+    pub fn accepting(&self) -> bool {
+        self.lock().accepting
+    }
+
+    /// ドロップされたパスを保持して `dropId` を返す。受け付けていないとき・空のときは保持しない。
+    pub fn hold(&self, paths: Vec<PathBuf>) -> Option<String> {
+        let mut s = self.lock();
+        if !s.accepting || paths.is_empty() {
+            return None;
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        s.pending = Some((id.clone(), paths));
+        Some(id)
+    }
+
+    /// 保持しているパスを取り出す(1 回限り)。古い・不明な `dropId` は `VALIDATION`。
+    pub fn take(&self, drop_id: &str) -> AppResult<Vec<PathBuf>> {
+        let mut s = self.lock();
+        match s.pending.take() {
+            Some((id, paths)) if id == drop_id => Ok(paths),
+            other => {
+                s.pending = other;
+                Err(AppError::validation(
+                    "dropId",
+                    "ドロップした内容が見つかりません。もう一度ドロップしてください",
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropFailure {
+    /// ファイル名だけ(フォルダのパスは含めない)。
+    pub name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropImport {
+    pub images: Vec<InputImage>,
+    pub failed: Vec<DropFailure>,
+    /// 飛ばしたフォルダの数。
+    pub folders: usize,
+    /// 上限のため取り込まなかったファイルの数。
+    pub overflow: usize,
+}
+
+/// 数字の並びを数の大きさで比べる、大文字・小文字を区別しない比較(`2.png` < `10.png`)。
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    fn digits(s: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+        let mut out = String::new();
+        while let Some(c) = s.next_if(char::is_ascii_digit) {
+            out.push(c);
+        }
+        out
+    }
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        let (Some(&c), Some(&d)) = (x.peek(), y.peek()) else {
+            return x.peek().is_some().cmp(&y.peek().is_some()).then(a.cmp(b));
+        };
+        let ord = if c.is_ascii_digit() && d.is_ascii_digit() {
+            let (m, n) = (digits(&mut x), digits(&mut y));
+            let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+            m.len().cmp(&n.len()).then_with(|| m.cmp(n))
+        } else {
+            x.next();
+            y.next();
+            c.to_lowercase().cmp(d.to_lowercase())
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 取り込み元のファイルを読む(大きすぎるものは読まずに断る)。
+fn read_source(src: &Path) -> AppResult<Vec<u8>> {
+    let storage = |e: std::io::Error| AppError::Storage(format!("{}: {e}", src.display()));
+    if std::fs::metadata(src).map_err(storage)?.len() > MAX_INPUT_BYTES {
+        return Err(invalid("画像のサイズが大きすぎます(20MB まで)"));
+    }
+    std::fs::read(src).map_err(storage)
+}
+
+/// ドロップされたパスを、ファイル名の順に `max` 枚まで取り込む(同期)。
+/// 1 件の失敗では止めない。失敗とフォルダは枚数に数えない。
+fn import_dropped(root: &Path, mut paths: Vec<PathBuf>, max: usize) -> DropImport {
+    paths.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
+    let max = max.clamp(1, MAX_DROP_IMAGES);
+    let mut out = DropImport::default();
+    for path in paths {
+        if path.is_dir() {
+            out.folders += 1;
+        } else if out.images.len() >= max {
+            out.overflow += 1;
+        } else {
+            match read_source(&path).and_then(|bytes| store(root, &bytes)) {
+                Ok(img) => out.images.push(img),
+                Err(e) => out.failed.push(DropFailure {
+                    name: file_name(&path),
+                    // 保存・読み込みのエラーはパスを含むので、そのまま返さない
+                    message: match e {
+                        AppError::Validation { message, .. } => message,
+                        _ => "ファイルを読み込めないか、保存できません".to_owned(),
+                    },
+                }),
+            }
+        }
+    }
+    out
+}
+
 pub struct InputService {
     db: Db,
     paths: AppPaths,
     images: Arc<ImageService>,
+    pub drops: DropHolder,
 }
 
 impl InputService {
     pub fn new(db: Db, paths: AppPaths, images: Arc<ImageService>) -> Arc<Self> {
-        Arc::new(Self { db, paths, images })
+        Arc::new(Self {
+            db,
+            paths,
+            images,
+            drops: DropHolder::default(),
+        })
+    }
+
+    /// 保持しているドロップを取り込む(docs/55 §3.3)。
+    pub async fn import_drop(&self, drop_id: &str, max: usize) -> AppResult<DropImport> {
+        let root = self.root().await?;
+        let paths = self.drops.take(drop_id)?;
+        tokio::task::spawn_blocking(move || import_dropped(&root, paths, max))
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))
     }
 
     async fn root(&self) -> AppResult<PathBuf> {
@@ -207,16 +376,9 @@ impl InputService {
 
     /// ファイル選択ダイアログで選ばれたファイルを取り込む(パスは Rust 側のダイアログ由来)。
     pub async fn import_file(&self, src: PathBuf) -> AppResult<InputImage> {
-        let bytes = tokio::task::spawn_blocking(move || -> AppResult<Vec<u8>> {
-            let meta = std::fs::metadata(&src)
-                .map_err(|e| AppError::Storage(format!("{}: {e}", src.display())))?;
-            if meta.len() > MAX_INPUT_BYTES {
-                return Err(invalid("画像のサイズが大きすぎます(20MB まで)"));
-            }
-            std::fs::read(&src).map_err(|e| AppError::Storage(format!("{}: {e}", src.display())))
-        })
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))??;
+        let bytes = tokio::task::spawn_blocking(move || read_source(&src))
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))??;
         self.import_bytes(bytes).await
     }
 
@@ -408,6 +570,91 @@ mod tests {
             );
         }
         assert!(input_abs(&root, "inputs/a.png").unwrap().starts_with(&root));
+    }
+
+    #[test]
+    fn natural_order_compares_numbers_by_value() {
+        let mut names = vec![
+            "b.png",
+            "10.png",
+            "2.png",
+            "A.png",
+            "img10.png",
+            "img9.png",
+            "02.png",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "02.png",
+                "2.png",
+                "10.png",
+                "A.png",
+                "b.png",
+                "img9.png",
+                "img10.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn drop_holder_keeps_only_the_latest_drop_and_hands_it_out_once() {
+        let holder = DropHolder::default();
+        let paths = || vec![PathBuf::from("a.png")];
+        assert!(
+            holder.hold(paths()).is_none(),
+            "受け付けていないときは保持しない"
+        );
+        holder.set_accepting(true);
+        assert!(holder.hold(Vec::new()).is_none());
+        let old = holder.hold(paths()).unwrap();
+        let new = holder.hold(paths()).unwrap();
+        assert_eq!(holder.take(&old).unwrap_err().code(), "VALIDATION");
+        // 古い ID を断っても、直近の分は残る
+        assert_eq!(holder.take(&new).unwrap(), paths());
+        assert!(holder.take(&new).is_err(), "1 回限り");
+        let id = holder.hold(paths()).unwrap();
+        holder.set_accepting(false);
+        assert!(holder.take(&id).is_err(), "受け付けの終了で破棄する");
+    }
+
+    #[test]
+    fn dropped_files_are_imported_in_name_order_up_to_the_limit() {
+        let root = temp_root();
+        let src = temp_root();
+        std::fs::create_dir_all(src.join("folder")).unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::write(src.join(name), bytes).unwrap();
+            src.join(name)
+        };
+        let paths = vec![
+            write("10.png", &png_bytes(30, 10)),
+            write("3.png", &png_bytes(20, 10)),
+            write("1.txt", b"not an image"),
+            write("2.png", &png_bytes(10, 10)),
+            src.join("folder"),
+            src.join("missing.png"),
+        ];
+        let r = import_dropped(&root, paths.clone(), 2);
+        assert_eq!(
+            r.images.iter().map(|i| i.width).collect::<Vec<_>>(),
+            [10, 20]
+        );
+        assert_eq!((r.folders, r.overflow), (1, 2)); // 10.png と missing.png は上限の後
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].name, "1.txt");
+
+        let r = import_dropped(&root, paths, usize::MAX);
+        assert_eq!((r.images.len(), r.overflow), (3, 0));
+        let missing = r.failed.iter().find(|f| f.name == "missing.png").unwrap();
+        assert!(
+            !missing.message.contains(src.to_string_lossy().as_ref()),
+            "パスを返さない: {}",
+            missing.message
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     #[tokio::test]

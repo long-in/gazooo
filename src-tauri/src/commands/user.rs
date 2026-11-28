@@ -9,6 +9,7 @@ use crate::AppPaths;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::services::assistant::AssistantService;
+use crate::services::faces::FacesService;
 use crate::services::images::ImageService;
 use crate::services::jobs::JobService;
 use crate::services::settings;
@@ -83,6 +84,7 @@ pub async fn user_logout(
     users: Users<'_>,
     jobs: State<'_, Arc<JobService>>,
     assistant: State<'_, Arc<AssistantService>>,
+    faces: State<'_, Arc<FacesService>>,
     cancel_jobs: Option<bool>,
 ) -> AppResult<()> {
     if !users.is_logged_in() {
@@ -99,6 +101,8 @@ pub async fn user_logout(
     }
     // 相談・翻訳のストリームは、次のユーザーの DB に書かないよう先に止める
     assistant.cancel_all();
+    // 顔の解析と結果は、次のユーザーに引き継がない(docs/53 §7)
+    faces.discard();
     users.logout()
 }
 

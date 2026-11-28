@@ -188,8 +188,28 @@ pub fn run() {
             commands::convert::convert_run,
             commands::convert::convert_cancel,
             commands::convert::convert_open_output_dir,
+            commands::faces::faces_status,
+            commands::faces::faces_model_download,
+            commands::faces::faces_model_cancel,
+            commands::faces::faces_pick_input_dir,
+            commands::faces::faces_analyze,
+            commands::faces::faces_cancel,
+            commands::faces::faces_discard,
+            commands::faces::faces_get_result,
+            commands::faces::faces_regroup,
+            commands::faces::faces_thumbnail,
+            commands::faces::faces_rename_group,
+            commands::faces::faces_merge_groups,
+            commands::faces::faces_move_faces,
+            commands::faces::faces_image_preview,
+            commands::faces::faces_use_gallery,
+            commands::faces::faces_preview_assign,
+            commands::faces::faces_assign,
+            commands::faces::faces_assign_undo,
             commands::inputs::input_image_pick,
             commands::inputs::input_image_pick_many,
+            commands::inputs::input_image_set_drop_accepting,
+            commands::inputs::input_image_import_drop,
             commands::inputs::input_image_from_gallery,
             commands::inputs::input_image_get,
             commands::tagger::image_tag,
@@ -378,6 +398,9 @@ pub fn run() {
             ));
             app.manage(Arc::clone(&images));
             app.manage(services::convert::ConvertService::new());
+            app.manage(services::faces::FacesService::new(
+                paths.data_dir.join("models").join("face"),
+            ));
             app.manage(commands::images::ExportJobs::default());
             // ComfyUI の起動管理(docs/15)。アプリが起動した子プロセスだけを管理し、終了時に停止する
             let engine_proc = EngineProcess::new(
@@ -446,16 +469,27 @@ pub fn run() {
                     let _ = app.emit("storage://close-requested", ());
                 }
             }
-            // 変換ページへのドラッグ&ドロップ(docs/43 §3.2。パスは Rust 側だけで扱う)
+            // 変換ページ(docs/43 §3.2)と、生成ページの画像の指定欄(docs/55)へのドラッグ&ドロップ。
+            // パスは Rust 側だけで扱う。受け付けている側だけが反応する
             if let tauri::WindowEvent::DragDrop(e) = event {
                 use tauri::DragDropEvent;
                 let app = window.app_handle();
                 match e {
-                    DragDropEvent::Enter { .. } => commands::convert::handle_drag_state(app, true),
-                    DragDropEvent::Leave => commands::convert::handle_drag_state(app, false),
-                    DragDropEvent::Drop { paths, .. } => {
+                    DragDropEvent::Enter { position, .. } => {
+                        commands::convert::handle_drag_state(app, true);
+                        commands::inputs::handle_drag(app, Some((position.x, position.y)));
+                    }
+                    DragDropEvent::Over { position } => {
+                        commands::inputs::handle_drag(app, Some((position.x, position.y)));
+                    }
+                    DragDropEvent::Leave => {
+                        commands::convert::handle_drag_state(app, false);
+                        commands::inputs::handle_drag(app, None);
+                    }
+                    DragDropEvent::Drop { paths, position } => {
                         commands::convert::handle_drag_state(app, false);
                         commands::convert::handle_drop(app, paths.clone());
+                        commands::inputs::handle_drop(app, paths.clone(), (position.x, position.y));
                     }
                     _ => {}
                 }

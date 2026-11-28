@@ -7,6 +7,7 @@ pub mod engine_install;
 pub mod engine_process;
 pub mod engine_recovery;
 pub mod events;
+pub mod faces;
 pub mod heic;
 pub mod image_locations;
 pub mod images;
