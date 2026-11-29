@@ -65,10 +65,26 @@ describe("グループの表示", () => {
   it("顔がない画像を数える", () => {
     expect(
       noFaceImages([
-        { id: 0, name: "a", width: 1, height: 1, faceIds: [] },
-        { id: 1, name: "b", width: 1, height: 1, faceIds: [0] },
+        { id: 0, name: "a", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: false },
+        { id: 1, name: "b", width: 1, height: 1, faceIds: [0], bytes: 1, modifiedAt: null, removed: false },
+        // 整理した画像は数えない
+        { id: 2, name: "c", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: true },
       ]),
     ).toBe(1);
+  });
+
+  it("類似画像だけなら、モデルとランタイムがなくても解析できる", () => {
+    const status = {
+      running: null,
+      modelInstalled: false,
+      vcRuntime: { ok: false },
+      input: { source: "folder", images: 3, tooMany: false },
+    } as unknown as Parameters<typeof analyzeBlockReason>[0];
+    expect(analyzeBlockReason(status, "folder", 0, { faces: false, similar: true })).toBeNull();
+    expect(analyzeBlockReason(status, "folder", 0, { faces: true, similar: true })).toBe("model");
+    expect(analyzeBlockReason(status, "folder", 0, { faces: false, similar: false })).toBe("noKinds");
+    // ギャラリーは、選択にかかわらず人物の分類
+    expect(analyzeBlockReason(status, "gallery", 3, { faces: false, similar: true })).toBe("model");
   });
 
   it("開く対象の顔を返し、消えたグループは null", () => {

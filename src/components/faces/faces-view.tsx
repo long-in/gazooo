@@ -6,19 +6,22 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { hasChoices } from "@/lib/faces/assign";
-import { MAX_IMAGES, analyzeBlockReason, folderInput } from "@/lib/faces/review";
+import { MAX_IMAGES, analyzeBlockReason, effectiveKinds, folderInput } from "@/lib/faces/review";
 import type { MessageKey } from "@/lib/i18n";
 import { useErrorMessage, useT } from "@/lib/i18n/use-t";
 import { formatBytes, formatSpeed } from "@/lib/models/catalog";
 import { toAppError } from "@/lib/tauri/errors";
-import type { FacesGalleryOrder, FacesStatus } from "@/lib/tauri/faces";
+import type { FacesGalleryOrder, FacesResult, FacesStatus } from "@/lib/tauri/faces";
 import { openExternal } from "@/lib/tauri/models";
 import { useFacesStore } from "@/stores/faces-store";
 import { useProjectStore } from "@/stores/project-store";
 
 import { clearThumbnails } from "./face-thumb";
 import { ReviewPanel } from "./review-panel";
+import { SimilarPanel } from "./similar-panel";
+import { clearImageThumbnails } from "./similar-thumb";
 
 function ProgressBar({ done, total, label }: { done: number; total: number; label: string }) {
   const percent = total > 0 ? Math.min(100, (done / total) * 100) : 0;
@@ -48,9 +51,14 @@ export function FacesView() {
     void useFacesStore.getState().init().catch(fail);
   }, [fail]);
 
-  // 結果が無くなったら、顔の画像も解放する
+  // 顔の分類に必要なファイルの案内は、人物の分類を調べる場合だけ表示する
+  const needsFaces = useFacesStore((s) => effectiveKinds(s.source, s.kinds).faces);
+
+  // 結果が無くなったら、読み込んだ画像も解放する
   useEffect(() => {
-    if (!result) clearThumbnails();
+    if (result) return;
+    clearThumbnails();
+    clearImageThumbnails();
   }, [result]);
 
   return (
@@ -58,13 +66,63 @@ export function FacesView() {
       <h1 className="sr-only">{t("faces.title")}</h1>
       {status && (
         <>
-          <RuntimeNotice status={status} onError={fail} />
-          <ModelPanel status={status} onError={fail} />
+          {needsFaces && <RuntimeNotice status={status} onError={fail} />}
+          {/* 取得中は、内容の選択を変えても進捗を表示する */}
+          {(needsFaces || status.modelDownload) && <ModelPanel status={status} onError={fail} />}
           <InputPanel status={status} onError={fail} />
         </>
       )}
-      {result && <ReviewPanel key={result.runId} result={result} />}
+      {result && <Results key={result.runId} result={result} />}
     </div>
+  );
+}
+
+/** 調べた内容に応じた結果。両方を調べた場合は、タブで切り替える(docs/57 §4)。 */
+function Results({ result }: { result: FacesResult }) {
+  const t = useT();
+  const errorMessage = useErrorMessage();
+  const tab = useFacesStore((s) => s.tab);
+  const setTab = useFacesStore((s) => s.setTab);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  const similar = result.similar && <SimilarPanel result={result} onDiscard={() => setConfirmDiscard(true)} />;
+  return (
+    <>
+      {result.facesAnalyzed && result.similar ? (
+        <Tabs value={tab} onValueChange={(v) => setTab(v === "similar" ? "similar" : "people")} className="gap-4">
+          <TabsList>
+            <TabsTrigger value="people">{t("faces.tab.people")}</TabsTrigger>
+            <TabsTrigger value="similar">
+              {t("faces.tab.similar").replace("{n}", String(result.similar.groups.length))}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="people" className="gap-4">
+            <ReviewPanel result={result} />
+          </TabsContent>
+          <TabsContent value="similar" className="gap-4">
+            {similar}
+          </TabsContent>
+        </Tabs>
+      ) : result.facesAnalyzed ? (
+        <ReviewPanel result={result} />
+      ) : (
+        similar
+      )}
+      <ConfirmDialog
+        open={confirmDiscard}
+        title={t("faces.discard.confirm.title")}
+        description={t("similar.discard.description")}
+        confirmLabel={t("faces.discard")}
+        cancelLabel={t("faces.dialog.cancel")}
+        onOpenChange={setConfirmDiscard}
+        onConfirm={() =>
+          void useFacesStore
+            .getState()
+            .discard()
+            .catch((e) => toast.error(errorMessage(toAppError(e))))
+        }
+      />
+    </>
   );
 }
 
@@ -149,6 +207,10 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
     (s) => (s.result?.edited ?? false) || hasChoices(s.choices) || (s.result?.assigned ?? null) !== null,
   );
   const assigned = useFacesStore((s) => (s.result?.assigned ?? null) !== null);
+  const marked = useFacesStore((s) => Object.keys(s.marks).length > 0);
+  const cleaning = useFacesStore((s) => s.cleaning !== null);
+  const kinds = useFacesStore((s) => s.kinds);
+  const setKinds = useFacesStore((s) => s.setKinds);
   const source = useFacesStore((s) => s.source);
   const setSource = useFacesStore((s) => s.setSource);
   const unassigned = useProjectStore((s) => s.totals.unassigned);
@@ -156,7 +218,8 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
   const [confirm, setConfirm] = useState(false);
   const [picking, setPicking] = useState(false);
   const { pickInput, analyze, analyzeGallery, cancel } = useFacesStore.getState();
-  const block = analyzeBlockReason(status, source, unassigned);
+  const block = analyzeBlockReason(status, source, unassigned, kinds);
+  const wanted = effectiveKinds(source, kinds);
   const running = status.running;
   const input = folderInput(status);
   const over = unassigned - MAX_IMAGES;
@@ -208,6 +271,24 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
               {t("faces.input.summary").replace("{images}", String(input.images)).replace("{dirs}", String(input.subDirs))}
             </p>
           )}
+          <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-1" disabled={running !== null}>
+            <legend className="sr-only">{t("faces.kinds")}</legend>
+            <span aria-hidden className="w-24 shrink-0 font-medium">
+              {t("faces.kinds")}
+            </span>
+            {(["faces", "similar"] as const).map((kind) => (
+              <label key={kind} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={kinds[kind]}
+                  onChange={(e) => setKinds({ ...kinds, [kind]: e.target.checked })}
+                />
+                {t(`faces.kinds.${kind}`)}
+              </label>
+            ))}
+            <span className="text-xs text-muted-foreground">{t("faces.kinds.note")}</span>
+          </fieldset>
         </>
       ) : (
         <>
@@ -244,7 +325,7 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
             {t("faces.cancel")}
           </Button>
         ) : (
-          <Button type="button" disabled={block !== null || picking} onClick={() => (edited ? setConfirm(true) : start())}>
+          <Button type="button" disabled={block !== null || picking || cleaning} onClick={() => (edited || marked ? setConfirm(true) : start())}>
             <Play />
             {t("faces.analyze")}
           </Button>
@@ -260,7 +341,7 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
           <span className="text-xs text-muted-foreground tabular-nums">
             {running.done >= running.total
               ? t("faces.grouping")
-              : t("faces.progress")
+              : t(wanted.faces ? "faces.progress" : "faces.progress.images")
                   .replace("{done}", String(running.done))
                   .replace("{total}", String(running.total))
                   .replace("{faces}", String(running.faces))}
@@ -282,7 +363,13 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
       <ConfirmDialog
         open={confirm}
         title={t("faces.reanalyze.confirm.title")}
-        description={t(assigned ? "faces.reanalyze.confirm.assigned" : "faces.regroup.confirm.description")}
+        description={t(
+          assigned
+            ? "faces.reanalyze.confirm.assigned"
+            : marked
+              ? "faces.reanalyze.confirm.marks"
+              : "faces.regroup.confirm.description",
+        )}
         confirmLabel={t("faces.analyze")}
         cancelLabel={t("faces.dialog.cancel")}
         onOpenChange={setConfirm}

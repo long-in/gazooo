@@ -74,6 +74,28 @@ export interface FaceImage {
   width: number;
   height: number;
   faceIds: number[];
+  /** ファイルのバイト数。 */
+  bytes: number;
+  /** 更新日時(Unix ミリ秒)。 */
+  modifiedAt: number | null;
+  /** 整理(削除・移動)して、無いものとして扱う。 */
+  removed: boolean;
+}
+
+/** 調べる内容(docs/57 §3.0)。どちらかは true にする。 */
+export interface FacesKinds {
+  faces: boolean;
+  similar: boolean;
+}
+
+export type SimilarLevel = "near" | "similar";
+
+export interface SimilarGroup {
+  imageIds: number[];
+  /** 残すおすすめ(画質の判定ではない)。 */
+  keepId: number;
+  /** 中身が全く同じファイルの集まり(2 枚以上のものだけ)。 */
+  identical: number[][];
 }
 
 export interface Face {
@@ -120,6 +142,12 @@ export interface FacesResult {
   groups: FaceGroup[];
   unclassified: number[];
   edited: boolean;
+  /** 人物の分類を調べた。 */
+  facesAnalyzed: boolean;
+  /** 類似画像を調べていなければ null。 */
+  similar: { level: SimilarLevel; groups: SimilarGroup[] } | null;
+  /** [元に戻す] で戻せる、直前の移動の枚数。 */
+  undoableMoves: number;
   images: FaceImage[];
   faces: Face[];
   failed: { name: string; error: string }[];
@@ -136,7 +164,39 @@ export const facesModelCancel = () => invoke<void>("faces_model_cancel");
 /** 対象フォルダをダイアログで選んで走査する(Rust 側)。キャンセルなら null。 */
 export const facesPickInputDir = () => invoke<FacesInput | null>("faces_pick_input_dir");
 
-export const facesAnalyze = () => invoke<string>("faces_analyze");
+export const facesAnalyze = (kinds: FacesKinds) => invoke<string>("faces_analyze", { ...kinds });
+
+export const facesSimilarRegroup = (runId: string, level: SimilarLevel) =>
+  invoke<FacesResult>("faces_similar_regroup", { runId, level });
+
+export interface FacesCleanupProgress {
+  runId: string;
+  done: number;
+  total: number;
+}
+
+export interface FacesCleanupOutcome {
+  /** 整理できた(取り消しでは、戻せた)枚数。 */
+  done: number;
+  skipped: { name: string; reason: string }[];
+  result: FacesResult;
+}
+
+/** 移動先をダイアログで選ぶ(Rust 側)。キャンセルなら null。 */
+export const facesPickCleanupDir = (runId: string) => invoke<string | null>("faces_pick_cleanup_dir", { runId });
+
+export const facesCleanupTrash = (runId: string, imageIds: number[]) =>
+  invoke<FacesCleanupOutcome>("faces_cleanup_trash", { runId, imageIds });
+
+/** 直前に選んだフォルダへ移動する。 */
+export const facesCleanupMove = (runId: string, imageIds: number[]) =>
+  invoke<FacesCleanupOutcome>("faces_cleanup_move", { runId, imageIds });
+
+export const facesCleanupUndo = (runId: string) => invoke<FacesCleanupOutcome>("faces_cleanup_undo", { runId });
+
+/** 類似画像の一覧に出す縮小画像(JPEG)。 */
+export const facesImageThumbnail = (runId: string, imageId: number) =>
+  invoke<ArrayBuffer>("faces_image_thumbnail", { runId, imageId });
 
 export const facesCancel = (runId: string) => invoke<void>("faces_cancel", { runId });
 
@@ -159,9 +219,9 @@ export const facesMoveFaces = (runId: string, faceIds: number[], target: FaceMov
 export const facesThumbnail = (runId: string, faceId: number) =>
   invoke<ArrayBuffer>("faces_thumbnail", { runId, faceId });
 
-/** 確認用の写真(JPEG。長辺 1600px 以下)。 */
-export const facesImagePreview = (runId: string, imageId: number) =>
-  invoke<ArrayBuffer>("faces_image_preview", { runId, imageId });
+/** 確認用の写真(JPEG。長辺 1600px 以下。`full` なら元の解像度)。 */
+export const facesImagePreview = (runId: string, imageId: number, full = false) =>
+  invoke<ArrayBuffer>("faces_image_preview", { runId, imageId, full });
 
 /** ギャラリーの未分類の画像を、解析の対象にする(対象は Rust 側が DB から選ぶ)。 */
 export const facesUseGallery = (order: FacesGalleryOrder) => invoke<FacesInput>("faces_use_gallery", { order });

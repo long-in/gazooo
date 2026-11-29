@@ -47,11 +47,20 @@ pub trait Trasher: Send + Sync {
 }
 
 /// OS のゴミ箱へ移動する(Windows / macOS)。
+///
+/// Windows では、ゴミ箱に入らないファイルは削除せずに失敗にする(docs/57 §12)。
 pub struct OsTrash;
 
 impl Trasher for OsTrash {
     fn trash(&self, path: &Path) -> std::io::Result<()> {
-        trash::delete(path).map_err(std::io::Error::other)
+        #[cfg(windows)]
+        {
+            crate::services::recycle::recycle(path)
+        }
+        #[cfg(not(windows))]
+        {
+            trash::delete(path).map_err(std::io::Error::other)
+        }
     }
 }
 

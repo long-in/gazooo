@@ -14,6 +14,7 @@ use image::{DynamicImage, RgbImage, imageops};
 
 use super::cluster::{self, Embedding, Merge};
 use super::infer::{Detected, FaceWorker};
+use super::similar;
 use crate::services::convert;
 
 /// 顔の数の上限(§4)。
@@ -34,6 +35,8 @@ pub struct ImageRecord {
     pub bytes: u64,
     pub modified: Option<SystemTime>,
     pub face_ids: Vec<u32>,
+    /// 類似画像を調べた場合の、比べる値と縮小画像。
+    pub similar: Option<Box<similar::Features>>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +66,15 @@ pub struct Analysis {
 pub enum Stop {
     Cancelled,
     Failed(String),
+}
+
+/// 顔を調べないときの、何もしないワーカー。推論の準備はいらない。
+pub struct NoFaces;
+
+impl FaceWorker for NoFaces {
+    fn analyze(&mut self, _: &RgbImage) -> Result<Vec<Detected>, String> {
+        Ok(Vec::new())
+    }
 }
 
 struct Found {
@@ -96,11 +108,19 @@ fn thumbnail(image: &RgbImage, bbox: &[f32; 4]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn analyze_one(root: &Path, path: &Path, worker: &mut dyn FaceWorker) -> Result<Found, String> {
+fn analyze_one(
+    root: &Path,
+    path: &Path,
+    worker: &mut dyn FaceWorker,
+    with_similar: bool,
+) -> Result<Found, String> {
     // 読む前の状態を記録する(読んでいる間に変わった場合も、書き出しで気付ける)
     let meta = std::fs::metadata(path).map_err(|e| format!("ファイルを読めません: {e}"))?;
     let image = convert::decode(path)?.into_rgb8();
     let detected: Vec<Detected> = worker.analyze(&image)?;
+    let similar = with_similar
+        .then(|| similar::features(path, &image).map(Box::new))
+        .transpose()?;
     let faces = detected
         .into_iter()
         .map(|d| {
@@ -123,6 +143,7 @@ fn analyze_one(root: &Path, path: &Path, worker: &mut dyn FaceWorker) -> Result<
             bytes: meta.len(),
             modified: meta.modified().ok(),
             face_ids: Vec::new(),
+            similar,
         },
         faces,
     })
@@ -136,10 +157,13 @@ fn relative_name(root: &Path, path: &Path) -> String {
 }
 
 /// `paths` を解析する。`progress` は、処理した枚数と見つかった顔の数を受け取る。
+/// `with_similar` なら、類似画像を比べる値も作る。
+#[allow(clippy::too_many_arguments)]
 pub fn analyze(
     root: &Path,
     paths: &[PathBuf],
     workers: Vec<Box<dyn FaceWorker>>,
+    with_similar: bool,
     cancel: &AtomicBool,
     max_faces: usize,
     cluster_threads: usize,
@@ -165,7 +189,7 @@ pub fn analyze(
                     };
                     // 読み込みの部品が異常終了しても、その 1 枚の失敗にする
                     let result = catch_unwind(AssertUnwindSafe(|| {
-                        analyze_one(root, &paths[index], worker.as_mut())
+                        analyze_one(root, &paths[index], worker.as_mut(), with_similar)
                     }))
                     .unwrap_or_else(|_| Err("画像の解析中にエラーが起きました".into()));
                     let found = result.as_ref().map(|f| f.faces.len()).unwrap_or(0);
@@ -285,6 +309,7 @@ pub(super) mod tests {
             dir,
             paths,
             mock_workers(3),
+            false,
             &AtomicBool::new(false),
             max_faces,
             2,
@@ -341,6 +366,7 @@ pub(super) mod tests {
             &dir,
             &paths,
             mock_workers(1),
+            false,
             &AtomicBool::new(true),
             MAX_FACES,
             1,
@@ -386,6 +412,7 @@ pub(super) mod tests {
             &dir,
             &paths,
             backend.workers(2, 4).unwrap(),
+            false,
             &AtomicBool::new(false),
             MAX_FACES,
             4,

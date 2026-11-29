@@ -51,3 +51,6 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc"] }
 # Visual C++ ランタイムの版の確認(docs/53 §13.4)
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+# ゴミ箱に入らないファイルを削除しないための確認(docs/57 §12)。版は trash が使うものと同じ
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "=0.62.2"

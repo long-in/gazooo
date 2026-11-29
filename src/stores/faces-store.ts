@@ -1,21 +1,29 @@
 import { create } from "zustand";
 
 import { DEFAULT_MIN_IMAGES, type TargetChoice } from "@/lib/faces/assign";
-import { onFacesFinished, onFacesModel, onFacesProgress } from "@/lib/tauri/events";
+import { effectiveKinds } from "@/lib/faces/review";
+import { type Marks, dropRemoved, groupAfterChange } from "@/lib/faces/similar";
+import { onFacesCleanup, onFacesFinished, onFacesModel, onFacesProgress } from "@/lib/tauri/events";
 import {
   type FaceGroupPlan,
   type FaceMoveTarget,
+  type FacesCleanupOutcome,
   type FacesGalleryOrder,
   type FacesFinished,
+  type FacesKinds,
   type FacesModelProgress,
   type FacesResult,
   type FacesSource,
   type FacesStatus,
   type FacesUndoOutcome,
+  type SimilarLevel,
   facesAnalyze,
   facesAssign,
   facesAssignUndo,
   facesCancel,
+  facesCleanupMove,
+  facesCleanupTrash,
+  facesCleanupUndo,
   facesDiscard,
   facesGetResult,
   facesMergeGroups,
@@ -25,9 +33,12 @@ import {
   facesPickInputDir,
   facesRegroup,
   facesRenameGroup,
+  facesSimilarRegroup,
   facesStatus,
   facesUseGallery,
 } from "@/lib/tauri/faces";
+
+export type CleanupKind = "trash" | "move" | "undo";
 
 /**
  * 顔で分類の状態(docs/53 §7)。結果の本体は Rust 側が持つ。ページを移動しても残り、
@@ -49,6 +60,27 @@ interface FacesState {
   minImages: number;
   /** 直近の取り消しの結果。 */
   undone: FacesUndoOutcome | null;
+  /** フォルダで調べる内容。アプリを終了するまで保つ(docs/57 §3.0)。 */
+  kinds: FacesKinds;
+  setKinds: (kinds: FacesKinds) => void;
+  /** 結果のどちらのタブを表示しているか。 */
+  tab: "people" | "similar";
+  setTab: (tab: "people" | "similar") => void;
+  /** 類似画像の「残す・削除」の指定。解析結果がある間は保つ(docs/57 §4.1)。 */
+  marks: Marks;
+  setMarks: (marks: Marks) => void;
+  /** 表示している組(組の先頭の画像の id)。 */
+  activeGroup: number | null;
+  setActiveGroup: (key: number | null) => void;
+  /** 整理の実行中なら、その進み具合。 */
+  cleaning: { done: number; total: number } | null;
+  /** 直近の整理の結果(変えなかった画像の表示用)。 */
+  cleaned: (Pick<FacesCleanupOutcome, "done" | "skipped"> & { kind: CleanupKind }) | null;
+  /** 指定した画像をゴミ箱へ移すか、選んであるフォルダへ移動する(docs/57 §5)。 */
+  cleanup: (kind: "trash" | "move", imageIds: number[]) => Promise<void>;
+  undoMove: () => Promise<void>;
+  /** 類似画像を分け直す。指定はすべて消える。 */
+  regroupSimilar: (level: SimilarLevel) => Promise<void>;
   setSource: (source: FacesSource) => void;
   setChoice: (number: number, choice: TargetChoice) => void;
   setMinImages: (value: number) => void;
@@ -82,8 +114,39 @@ export const useFacesStore = create<FacesState>((set, get) => {
     if (get().result?.runId === runId) set({ result });
   };
 
+  const runCleanup = async (kind: CleanupKind, total: number, call: (runId: string) => Promise<FacesCleanupOutcome>) => {
+    const before = get().result;
+    if (!before || get().cleaning) return;
+    const runId = before.runId;
+    set({ cleaning: { done: 0, total }, cleaned: null });
+    try {
+      const { done, skipped, result } = await call(runId);
+      if (get().result?.runId !== runId) return;
+      set({
+        result,
+        cleaned: { kind, done, skipped },
+        marks: dropRemoved(get().marks, result.images),
+        activeGroup: groupAfterChange(before.similar?.groups ?? [], result.similar?.groups ?? [], get().activeGroup),
+      });
+    } catch (e) {
+      // 途中まで進んでいることがあるので、結果を読み直す
+      const result = await facesGetResult().catch(() => null);
+      if (result && result.runId === get().result?.runId) {
+        set({ result, marks: dropRemoved(get().marks, result.images) });
+      }
+      throw e;
+    } finally {
+      set({ cleaning: null });
+    }
+  };
+
   const subscribe = async () => {
     await Promise.all([
+      onFacesCleanup((progress) => {
+        if (get().cleaning && progress.runId === get().result?.runId) {
+          set({ cleaning: { done: progress.done, total: progress.total } });
+        }
+      }),
       onFacesProgress((progress) => {
         const status = get().status;
         if (status?.running) set({ status: { ...status, running: progress } });
@@ -105,6 +168,26 @@ export const useFacesStore = create<FacesState>((set, get) => {
   };
 
   return {
+    cleaning: null,
+    cleaned: null,
+    cleanup: (kind, imageIds) =>
+      runCleanup(kind, imageIds.length, (runId) =>
+        kind === "trash" ? facesCleanupTrash(runId, imageIds) : facesCleanupMove(runId, imageIds),
+      ),
+    undoMove: () => runCleanup("undo", get().result?.undoableMoves ?? 0, facesCleanupUndo),
+    kinds: { faces: true, similar: true },
+    setKinds: (kinds) => set({ kinds }),
+    tab: "people",
+    setTab: (tab) => set({ tab }),
+    marks: {},
+    setMarks: (marks) => set({ marks }),
+    activeGroup: null,
+    setActiveGroup: (activeGroup) => set({ activeGroup }),
+    regroupSimilar: async (level) => {
+      if (get().result?.similar?.level === level) return;
+      await revise((runId) => facesSimilarRegroup(runId, level));
+      set({ marks: {}, activeGroup: null });
+    },
     source: "folder",
     choices: {},
     minImages: DEFAULT_MIN_IMAGES,
@@ -165,9 +248,9 @@ export const useFacesStore = create<FacesState>((set, get) => {
 
     analyze: async () => {
       // 前の結果は、Rust 側でも破棄される
-      set({ finished: null, result: null, choices: {}, undone: null });
+      set({ finished: null, result: null, choices: {}, undone: null, marks: {}, activeGroup: null, tab: "people", cleaned: null });
       try {
-        await facesAnalyze();
+        await facesAnalyze(effectiveKinds(get().source, get().kinds));
       } finally {
         await get().refresh();
       }
@@ -180,7 +263,7 @@ export const useFacesStore = create<FacesState>((set, get) => {
 
     discard: async () => {
       await facesDiscard();
-      set({ result: null, finished: null, choices: {}, undone: null });
+      set({ result: null, finished: null, choices: {}, undone: null, marks: {}, activeGroup: null, tab: "people", cleaned: null });
       await get().refresh();
     },
 

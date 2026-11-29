@@ -19,6 +19,8 @@ pub mod models;
 pub mod presets;
 pub mod project_export;
 pub mod projects;
+#[cfg(windows)]
+mod recycle;
 pub mod settings;
 pub mod storage;
 pub mod tagger;
