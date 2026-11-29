@@ -25,6 +25,14 @@ describe("parseUiState", () => {
   });
 });
 
+describe("類似画像のおすすめの基準", () => {
+  it("保存した基準を取り込み、壊れた値は初期値にする", () => {
+    const criteria = { ...defaultUiState.similarCriteria, modified: "newest" };
+    expect(parseUiState({ similarCriteria: criteria }).similarCriteria.modified).toBe("newest");
+    expect(parseUiState({ similarCriteria: "x" }).similarCriteria).toEqual(defaultUiState.similarCriteria);
+  });
+});
+
 describe("clampWidth", () => {
   it("最小・最大に収め、整数に丸める", () => {
     expect(clampWidth(100, 200, 400)).toBe(200);

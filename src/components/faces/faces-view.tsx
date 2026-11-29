@@ -207,7 +207,7 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
     (s) => (s.result?.edited ?? false) || hasChoices(s.choices) || (s.result?.assigned ?? null) !== null,
   );
   const assigned = useFacesStore((s) => (s.result?.assigned ?? null) !== null);
-  const marked = useFacesStore((s) => Object.keys(s.marks).length > 0);
+  const marked = useFacesStore((s) => Object.keys(s.keeps).length > 0);
   const cleaning = useFacesStore((s) => s.cleaning !== null);
   const kinds = useFacesStore((s) => s.kinds);
   const setKinds = useFacesStore((s) => s.setKinds);

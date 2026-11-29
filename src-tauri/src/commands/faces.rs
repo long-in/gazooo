@@ -225,6 +225,12 @@ pub async fn faces_cleanup_move(
     blocking(move || service.cleanup_move(&run_id, &image_ids, &TauriFaceEvents(app))).await
 }
 
+/// 実行中の整理を中止する。
+#[tauri::command]
+pub async fn faces_cleanup_cancel(svc: Svc<'_>, run_id: String) -> AppResult<()> {
+    svc.cancel_cleanup(&run_id)
+}
+
 /// 直前の移動を元に戻す。
 #[tauri::command]
 pub async fn faces_cleanup_undo(svc: Svc<'_>, run_id: String) -> AppResult<CleanupOutcome> {

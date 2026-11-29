@@ -198,6 +198,7 @@ pub fn run() {
             commands::faces::faces_pick_cleanup_dir,
             commands::faces::faces_cleanup_trash,
             commands::faces::faces_cleanup_move,
+            commands::faces::faces_cleanup_cancel,
             commands::faces::faces_cleanup_undo,
             commands::faces::faces_cancel,
             commands::faces::faces_discard,

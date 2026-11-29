@@ -1,39 +1,41 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronLeft, ChevronRight, ListChecks, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, FolderInput, ListChecks, SlidersHorizontal, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { type Criteria, recommend } from "@/lib/faces/recommend";
 import {
   type KeyAction,
-  type Mark,
-  type Marks,
-  applyRecommended,
+  type Keeps,
+  buildPlan,
   clearGroup,
   deleteIdsOf,
   groupKey,
   groupStatus,
+  keepAll,
   keepOnly,
   keyActionFor,
-  nextUndecided,
-  setMark,
+  nextUnselected,
+  planToKeeps,
   summarize,
-  toggleMark,
+  toggleKeep,
 } from "@/lib/faces/similar";
 import { useErrorMessage, useT } from "@/lib/i18n/use-t";
 import { formatBytes } from "@/lib/models/catalog";
 import { toAppError } from "@/lib/tauri/errors";
-import { facesPickCleanupDir } from "@/lib/tauri/faces";
 import type { FacesResult, SimilarGroup, SimilarLevel } from "@/lib/tauri/faces";
 import { cn } from "@/lib/utils";
 import { useFacesStore } from "@/stores/faces-store";
+import { useUiStore } from "@/stores/ui-store";
 
 import { FIT_STATE, SimilarCompare, SimilarLargeDialog, type ViewState } from "./similar-compare";
 import { SimilarCleanup } from "./similar-cleanup";
-import { SimilarConfirmDialog } from "./similar-confirm-dialog";
+import { type Bulk, MoveDestination, SimilarBulkDialog, SimilarGroupDialog } from "./similar-confirm-dialog";
+import { SimilarCriteriaDialog, describeCriteria } from "./similar-criteria-dialog";
 import { SimilarThumb } from "./similar-thumb";
 
 const ROW_HEIGHT = 84;
@@ -43,7 +45,7 @@ function GroupList({
   result,
   groups,
   indexes,
-  marks,
+  keeps,
   active,
   onSelect,
 }: {
@@ -51,7 +53,7 @@ function GroupList({
   groups: SimilarGroup[];
   /** 表示する組の位置。 */
   indexes: number[];
-  marks: Marks;
+  keeps: Keeps;
   active: number;
   onSelect: (index: number) => void;
 }) {
@@ -76,8 +78,7 @@ function GroupList({
         {virtualizer.getVirtualItems().map((row) => {
           const index = indexes[row.index];
           const group = groups[index];
-          const status = groupStatus(group, marks);
-          const deleted = deleteIdsOf(group, marks).length;
+          const status = groupStatus(group, keeps);
           return (
             <li key={groupKey(group)} className="absolute inset-x-0 p-1" style={{ top: row.start, height: ROW_HEIGHT }}>
               <button
@@ -102,9 +103,15 @@ function GroupList({
                   <span className="truncate">
                     {index + 1}. {t("similar.count").replace("{n}", String(group.imageIds.length))}
                   </span>
-                  <span className={cn("shrink-0", status === "done" ? "text-emerald-500" : "text-muted-foreground")}>
-                    {status === "done" && "✓ "}
-                    {deleted > 0 ? t("similar.deleteCount").replace("{n}", String(deleted)) : t(`similar.status.${status}`)}
+                  <span
+                    className={cn(
+                      "shrink-0",
+                      status === "delete" ? "text-red-500" : status === "all" ? "text-emerald-500" : "text-muted-foreground",
+                    )}
+                  >
+                    {status === "delete"
+                      ? t("similar.deleteCount").replace("{n}", String(deleteIdsOf(group, keeps).length))
+                      : t(`similar.status.${status}`)}
                   </span>
                 </span>
               </button>
@@ -116,14 +123,20 @@ function GroupList({
   );
 }
 
-/** 類似画像の確認と、残す・削除の指定(docs/57 §4)。ファイルは変えない。 */
+/**
+ * 類似画像の確認と整理(docs/57 §4・§13): 残す画像を選び、選んでいない画像を削除する。
+ * ファイルを変えるのは、実行のボタン(と確認)か、[元に戻す] を押したときだけ。
+ */
 export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDiscard: () => void }) {
   const t = useT();
   const errorMessage = useErrorMessage();
   const fail = useCallback((e: unknown) => toast.error(errorMessage(toAppError(e))), [errorMessage]);
-  const marks = useFacesStore((s) => s.marks);
+  const keeps = useFacesStore((s) => s.keeps);
   const activeKey = useFacesStore((s) => s.activeGroup);
-  const { setMarks, setActiveGroup, regroupSimilar } = useFacesStore.getState();
+  const moveDir = useFacesStore((s) => s.moveDir);
+  const cleaning = useFacesStore((s) => s.cleaning !== null);
+  const { setKeeps, setActiveGroup, regroupSimilar } = useFacesStore.getState();
+  const criteria = useUiStore((s) => s.similarCriteria);
 
   const similar = result.similar;
   const groups = similar?.groups ?? [];
@@ -131,32 +144,45 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
   const index = found >= 0 ? found : 0;
   const group: SimilarGroup | undefined = groups[index];
 
-  const [undecidedOnly, setUndecidedOnly] = useState(false);
+  const [unselectedOnly, setUnselectedOnly] = useState(false);
   const [activeImage, setActiveImage] = useState<number | null>(null);
   const [viewState, setViewState] = useState<ViewState>(FIT_STATE);
   const [large, setLarge] = useState(false);
-  const [review, setReview] = useState(false);
-  const [confirmApply, setConfirmApply] = useState(false);
+  /** 1 組分の、確認中の操作。 */
+  const [pending, setPending] = useState<{ ids: number[]; dir: string | null } | null>(null);
+  const [bulk, setBulk] = useState<Bulk | null>(null);
+  /** 一覧を開くたびに、確認のチェックなどを初期値に戻すための番号。 */
+  const [bulkKey, setBulkKey] = useState(0);
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [pendingLevel, setPendingLevel] = useState<SimilarLevel | null>(null);
-  /** 実行の最後の確認。移動は、先に移動先を選ぶ。 */
-  const [pending, setPending] = useState<{ ids: number[]; dir: string | null } | null>(null);
-  const cleaning = useFacesStore((s) => s.cleaning !== null);
   const [regrouping, setRegrouping] = useState(false);
 
+  const recommendationOf = (target: SimilarGroup, rule: Criteria = criteria) =>
+    recommend(
+      target.imageIds.map((id) => result.images[id]),
+      rule,
+    );
+
   // 表示中の組は、絞り込みで一覧から消えないようにする
-  const indexes = groups.flatMap((g, i) => (!undecidedOnly || i === index || groupStatus(g, marks) !== "done" ? [i] : []));
+  const indexes = groups.flatMap((g, i) => (!unselectedOnly || i === index || groupStatus(g, keeps) === "none" ? [i] : []));
   const current = group && activeImage !== null && group.imageIds.includes(activeImage) ? activeImage : (group?.imageIds[0] ?? -1);
-  const summary = summarize(groups, marks, result.images);
-  const recommendation = applyRecommended(groups, marks);
-  const marked = Object.keys(marks).length > 0;
+  const summary = summarize(groups, keeps, result.images);
+  const recommendedPlan = buildPlan(groups, keeps, (g) => recommendationOf(g)?.id ?? null);
+  const selected = Object.keys(keeps).length > 0;
+  const deletes = group ? deleteIdsOf(group, keeps) : [];
+  const deleteSize = formatBytes(deletes.reduce((sum, id) => sum + (result.images[id]?.bytes ?? 0), 0));
+
+  function resetView() {
+    setActiveImage(null);
+    setViewState(FIT_STATE);
+  }
 
   function select(next: number) {
     const target = groups[next];
     if (!target) return;
     setActiveGroup(groupKey(target));
-    setActiveImage(null);
-    setViewState(FIT_STATE);
+    resetView();
   }
 
   /** 表示している一覧の中で、前後の組へ移る。 */
@@ -168,21 +194,82 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
   function moveImage(delta: number) {
     if (!group) return;
     const position = group.imageIds.indexOf(current);
-    const next = group.imageIds[Math.min(group.imageIds.length - 1, Math.max(0, position + delta))];
-    setActiveImage(next);
+    setActiveImage(group.imageIds[Math.min(group.imageIds.length - 1, Math.max(0, position + delta))]);
   }
 
-  const choices = group && {
+  /** 実行する。全て成功したら通知する。`from` の組が片付いたら、次の未選択の組へ進む。 */
+  async function execute(kind: "trash" | "move", ids: number[], from: SimilarGroup | null) {
+    const before = groups;
+    try {
+      await useFacesStore.getState().cleanup(kind, ids);
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    const state = useFacesStore.getState();
+    const cleaned = state.cleaned;
+    if (!cleaned) return;
+    if (cleaned.skipped.length === 0 && cleaned.cancelled === 0) {
+      toast.success(t(`similar.done.${cleaned.kind}`).replace("{n}", String(cleaned.done)));
+    }
+    resetView();
+    const after = state.result?.similar?.groups ?? [];
+    const containing = (g: SimilarGroup) => after.find((a) => a.imageIds.some((id) => g.imageIds.includes(id)));
+    const rest = from && containing(from);
+    // 削除する画像が残っている組には、とどまる
+    if (!from || (rest && deleteIdsOf(rest, state.keeps).length > 0)) return;
+    const start = before.findIndex((g) => groupKey(g) === groupKey(from));
+    for (let offset = 1; offset < before.length; offset += 1) {
+      const next = containing(before[(start + offset) % before.length]);
+      if (next && groupStatus(next, state.keeps) === "none") {
+        setActiveGroup(groupKey(next));
+        return;
+      }
+    }
+  }
+
+  /** この組の、選んでいない画像をゴミ箱へ移す。確認を省く設定なら、すぐ実行する。 */
+  function trashRest() {
+    if (!group || deletes.length === 0) return;
+    if (useFacesStore.getState().skipConfirm) void execute("trash", deletes, group);
+    else setPending({ ids: deletes, dir: null });
+  }
+
+  async function chooseDir() {
+    try {
+      return await useFacesStore.getState().chooseMoveDir();
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }
+
+  async function moveRest() {
+    if (!group || deletes.length === 0) return;
+    const ids = deletes;
+    const dir = useFacesStore.getState().moveDir ?? (await chooseDir());
+    if (dir !== null) setPending({ ids, dir });
+  }
+
+  async function changeDir() {
+    await chooseDir();
+  }
+
+  function openBulk(next: Bulk) {
+    setBulkKey((k) => k + 1);
+    setBulk(next);
+  }
+
+  const selection = group && {
     group,
-    marks,
-    onToggle: (id: number, mark: Mark) => setMarks(toggleMark(group, useFacesStore.getState().marks, id, mark)),
-    onKeepOnly: (id: number) => setMarks(keepOnly(group, useFacesStore.getState().marks, id)),
+    keeps,
+    onToggle: (id: number) => setKeeps(toggleKeep(group, useFacesStore.getState().keeps, id)),
   };
 
   function run(action: KeyAction) {
     if (!group) return;
-    const latest = useFacesStore.getState().marks;
-    switch (action) {
+    const latest = useFacesStore.getState().keeps;
+    switch (action.type) {
       case "previousImage":
         return moveImage(-1);
       case "nextImage":
@@ -191,16 +278,25 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
         return large ? undefined : step(-1);
       case "nextGroup":
         return large ? undefined : step(1);
-      case "keep":
-      case "delete":
-        return setMarks(setMark(group, latest, current, action));
-      case "clear":
-        return setMarks(setMark(group, latest, current, null));
+      case "toggleNumber": {
+        const id = group.imageIds[action.index ?? -1];
+        if (id === undefined) return;
+        setActiveImage(id);
+        return setKeeps(toggleKeep(group, latest, id));
+      }
+      case "toggleKeep":
+        return setKeeps(toggleKeep(group, latest, current));
       case "keepOnly":
-        return setMarks(keepOnly(group, latest, current));
-      case "nextUndecided": {
+        return setKeeps(keepOnly(group, latest, current));
+      case "keepAll":
+        return setKeeps(keepAll(group, latest));
+      case "clear":
+        return setKeeps(clearGroup(group, latest));
+      case "trashRest":
+        return large ? undefined : trashRest();
+      case "nextUnselected": {
         if (large) return;
-        const next = nextUndecided(groups, latest, index);
+        const next = nextUnselected(groups, latest, index);
         return next === null ? undefined : select(next);
       }
       case "toggleLarge":
@@ -220,7 +316,7 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
       });
       if (!action) return;
       // ほかのダイアログ(確認、一覧など)の表示中は、操作しない
-      if (review || confirmApply || confirmClear || pendingLevel !== null || pending !== null || cleaning) return;
+      if (pending || bulk || criteriaOpen || confirmClear || pendingLevel !== null || cleaning) return;
       if (!large && document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       e.preventDefault();
       run(action);
@@ -235,25 +331,41 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
 
   if (!similar) return null;
 
-  async function chooseMove(ids: number[]) {
-    try {
-      const dir = await facesPickCleanupDir(result.runId);
-      if (dir === null) return;
-      setReview(false);
-      setPending({ ids, dir });
-    } catch (e) {
-      fail(e);
-    }
-  }
-
   async function applyLevel(level: SimilarLevel) {
     setPendingLevel(null);
     setRegrouping(true);
-    setActiveImage(null);
-    setViewState(FIT_STATE);
+    resetView();
     await regroupSimilar(level).catch(fail);
     setRegrouping(false);
   }
+
+  const actions = group && (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="destructive" size="sm" disabled={deletes.length === 0} onClick={trashRest}>
+          <Trash2 />
+          {deletes.length === 0
+            ? t("similar.run.none")
+            : t("similar.run.trash").replace("{count}", String(deletes.length)).replace("{size}", deleteSize)}
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={deletes.length === 0} onClick={() => void moveRest()}>
+          <FolderInput />
+          {t("similar.run.move")}
+        </Button>
+        <Button type="button" variant="outline" size="sm" onClick={() => setKeeps(keepAll(group, keeps))}>
+          {t("similar.run.keepAll")}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" disabled={groupStatus(group, keeps) === "none"} onClick={() => setKeeps(clearGroup(group, keeps))}>
+          {t("similar.group.clear")}
+        </Button>
+        <Button type="button" variant="outline" size="sm" className="ml-auto" disabled={indexes.indexOf(index) >= indexes.length - 1} onClick={() => step(1)}>
+          {t("similar.next")}
+          <ChevronRight />
+        </Button>
+      </div>
+      {moveDir !== null && <MoveDestination dir={moveDir} onChange={() => void changeDir()} />}
+    </div>
+  );
 
   return (
     <section className="flex flex-col gap-3" aria-label={t("faces.kinds.similar")}>
@@ -271,7 +383,7 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
               disabled={regrouping}
               onClick={() => {
                 if (level === similar.level) return;
-                if (marked) setPendingLevel(level);
+                if (selected) setPendingLevel(level);
                 else void applyLevel(level);
               }}
             >
@@ -280,11 +392,21 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
           ))}
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={recommendation.groups === 0} onClick={() => setConfirmApply(true)}>
-            <ListChecks />
-            {t("similar.apply")}
+          <Button type="button" variant="outline" size="sm" onClick={() => setCriteriaOpen(true)}>
+            <SlidersHorizontal />
+            {t("similar.criteria.open")}
           </Button>
-          <Button type="button" variant="ghost" size="sm" disabled={!marked} onClick={() => setConfirmClear(true)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={recommendedPlan.length === 0}
+            onClick={() => openBulk({ mode: "recommended", plan: recommendedPlan })}
+          >
+            <ListChecks />
+            {t("similar.bulk.recommended")}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={!selected} onClick={() => setConfirmClear(true)}>
             {t("similar.clearAll")}
           </Button>
           <Button type="button" variant="ghost" size="sm" onClick={onDiscard}>
@@ -293,9 +415,9 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
           </Button>
         </div>
       </div>
-      <p className="text-xs text-muted-foreground">{t("similar.scope")}</p>
-
-      <SimilarCleanup result={result} pending={pending} onClosePending={() => setPending(null)} onError={fail} />
+      <p className="text-xs text-muted-foreground">
+        {t("similar.scope")} {t("similar.criteria.current").replace("{criteria}", describeCriteria(criteria, t))}
+      </p>
 
       {!result.facesAnalyzed && result.failed.length > 0 && (
         <details className="rounded-xl border p-3 text-sm">
@@ -312,24 +434,59 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
         </details>
       )}
 
-      {!group || !choices ? (
-        <p className="text-sm text-muted-foreground">{t("similar.none")}</p>
-      ) : (
-        <>
-          <label className="flex w-fit items-center gap-2 text-sm">
+      <SimilarCleanup onError={fail} />
+
+      {/* 取り消しは、いつも同じ場所に置く。高さをそろえて、比較欄がずれないようにする */}
+      <div className="flex min-h-8 flex-wrap items-center gap-3 text-sm">
+        {group && (
+          <label className="flex w-fit items-center gap-2">
             <input
               type="checkbox"
               className="size-4 accent-primary"
-              checked={undecidedOnly}
+              checked={unselectedOnly}
               onChange={(e) => {
-                setUndecidedOnly(e.target.checked);
+                setUnselectedOnly(e.target.checked);
                 e.target.blur();
               }}
             />
             {t("similar.filter")}
           </label>
+        )}
+        {result.undoableMoves > 0 && (
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">{t("similar.undo.note")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={cleaning}
+              onClick={() => {
+                void useFacesStore
+                  .getState()
+                  .undoMove()
+                  .then(() => {
+                    const cleaned = useFacesStore.getState().cleaned;
+                    if (cleaned && cleaned.skipped.length === 0) {
+                      toast.success(t("similar.done.undo").replace("{n}", String(cleaned.done)));
+                    }
+                    resetView();
+                  })
+                  .catch(fail);
+              }}
+            >
+              <Undo2 />
+              {t("similar.undo").replace("{n}", String(result.undoableMoves))}
+            </Button>
+          </span>
+        )}
+      </div>
+
+      {!group || !selection ? (
+        <p className="text-sm text-muted-foreground">{t("similar.none")}</p>
+      ) : (
+        <>
           <div className="flex items-start gap-3">
-            <GroupList result={result} groups={groups} indexes={indexes} marks={marks} active={index} onSelect={select} />
+            <GroupList result={result} groups={groups} indexes={indexes} keeps={keeps} active={index} onSelect={select} />
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <SimilarCompare
                 key={`${result.runId}:${similar.level}:${groupKey(group)}`}
@@ -338,6 +495,8 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
                   .replace("{n}", String(index + 1))
                   .replace("{total}", String(groups.length))
                   .replace("{count}", String(group.imageIds.length))}
+                recommendation={recommendationOf(group)}
+                actions={actions}
                 active={current}
                 onActive={setActiveImage}
                 state={viewState}
@@ -346,31 +505,14 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
                   setActiveImage(id);
                   setLarge(true);
                 }}
-                {...choices}
+                {...selection}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={indexes.indexOf(index) <= 0} onClick={() => step(-1)}>
-                  <ChevronLeft />
-                  {t("similar.previous")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setMarks(clearGroup(group, marks));
-                    step(1);
-                  }}
-                >
-                  {t("similar.group.clear")}
-                </Button>
-                <Button type="button" variant="outline" size="sm" disabled={indexes.indexOf(index) >= indexes.length - 1} onClick={() => step(1)}>
-                  {t("similar.next")}
-                  <ChevronRight />
-                </Button>
-              </div>
+              <Button type="button" variant="outline" size="sm" className="self-start" disabled={indexes.indexOf(index) <= 0} onClick={() => step(-1)}>
+                <ChevronLeft />
+                {t("similar.previous")}
+              </Button>
               <p className="text-xs text-muted-foreground">{t("similar.keys")}</p>
-              {undecidedOnly && summary.decidedGroups === groups.length && (
+              {unselectedOnly && summary.selectedGroups === groups.length && (
                 <p className="text-sm text-muted-foreground">{t("similar.filter.empty")}</p>
               )}
             </div>
@@ -379,12 +521,24 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
           <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-xl border bg-background p-3 text-sm">
             <span className="tabular-nums" aria-live="polite">
               {t("similar.footer")
-                .replace("{decided}", String(summary.decidedGroups))
+                .replace("{selected}", String(summary.selectedGroups))
                 .replace("{total}", String(groups.length))
                 .replace("{count}", String(summary.deleteIds.length))
                 .replace("{size}", formatBytes(summary.deleteBytes))}
             </span>
-            <Button type="button" className="ml-auto" disabled={summary.deleteIds.length === 0} onClick={() => setReview(true)}>
+            <Button
+              type="button"
+              className="ml-auto"
+              disabled={summary.deleteIds.length === 0}
+              onClick={() =>
+                openBulk({
+                  mode: "selected",
+                  plan: groups
+                    .filter((g) => deleteIdsOf(g, keeps).length > 0)
+                    .map((g) => ({ group: g, keep: g.imageIds.filter((id) => keeps[id]), manual: true, included: true })),
+                })
+              }
+            >
               {t("similar.review")}
             </Button>
           </div>
@@ -396,41 +550,64 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
             onState={setViewState}
             onMove={moveImage}
             onClose={() => setLarge(false)}
-            {...choices}
+            {...selection}
           />
         </>
       )}
 
-      <SimilarConfirmDialog
-        open={review}
+      <SimilarGroupDialog
         result={result}
-        groups={groups}
-        marks={marks}
-        onClose={() => setReview(false)}
-        onGoto={(key) => {
-          setReview(false);
-          select(groups.findIndex((g) => groupKey(g) === key));
+        pending={pending}
+        onClose={() => setPending(null)}
+        onConfirm={(skipNext) => {
+          if (!pending) return;
+          const { ids, dir } = pending;
+          setPending(null);
+          if (skipNext) useFacesStore.getState().setSkipConfirm(true);
+          void execute(dir === null ? "trash" : "move", ids, group ?? null);
         }}
-        onTrash={(ids) => {
-          setReview(false);
-          setPending({ ids, dir: null });
-        }}
-        onMove={(ids) => void chooseMove(ids)}
       />
-      <ConfirmDialog
-        open={confirmApply}
-        title={t("similar.apply.confirm.title")}
-        description={[
-          t("similar.apply.confirm.description")
-            .replace("{groups}", String(recommendation.groups))
-            .replace("{deletes}", String(recommendation.deletes)),
-          ...(similar.level === "similar" ? [t("similar.apply.confirm.loose")] : []),
-        ].join(" ")}
-        confirmLabel={t("similar.apply.ok")}
-        cancelLabel={t("faces.dialog.cancel")}
-        destructive={false}
-        onOpenChange={setConfirmApply}
-        onConfirm={() => setMarks(recommendation.marks)}
+      {bulk && (
+        <SimilarBulkDialog
+          key={bulkKey}
+          result={result}
+          bulk={bulk}
+          loose={similar.level === "similar"}
+          criteria={describeCriteria(criteria, t)}
+          moveDir={moveDir}
+          onChange={(plan) => setBulk({ ...bulk, plan })}
+          onClose={() => setBulk(null)}
+          onGoto={(key) => {
+            setBulk(null);
+            select(groups.findIndex((g) => groupKey(g) === key));
+          }}
+          onReflect={() => {
+            setKeeps(planToKeeps(useFacesStore.getState().keeps, bulk.plan));
+            setBulk(null);
+          }}
+          onCriteria={() => {
+            setBulk(null);
+            setCriteriaOpen(true);
+          }}
+          onChooseDir={() => void changeDir()}
+          onTrash={(ids) => {
+            // 実行する内容を選択にする。変えなかった画像が、そのまま残るようにする
+            setKeeps(planToKeeps(useFacesStore.getState().keeps, bulk.plan));
+            setBulk(null);
+            void execute("trash", ids, null);
+          }}
+          onMove={(ids) => {
+            setKeeps(planToKeeps(useFacesStore.getState().keeps, bulk.plan));
+            setBulk(null);
+            void execute("move", ids, null);
+          }}
+        />
+      )}
+      <SimilarCriteriaDialog
+        open={criteriaOpen}
+        criteria={criteria}
+        onApply={(next) => useUiStore.getState().setSimilarCriteria(next)}
+        onClose={() => setCriteriaOpen(false)}
       />
       <ConfirmDialog
         open={confirmClear}
@@ -439,7 +616,7 @@ export function SimilarPanel({ result, onDiscard }: { result: FacesResult; onDis
         confirmLabel={t("similar.clearAll")}
         cancelLabel={t("faces.dialog.cancel")}
         onOpenChange={setConfirmClear}
-        onConfirm={() => setMarks({})}
+        onConfirm={() => setKeeps({})}
       />
       <ConfirmDialog
         open={pendingLevel !== null}

@@ -5,27 +5,31 @@ import type { FaceImage, SimilarGroup } from "@/lib/tauri/faces";
 import {
   FIT_VIEW,
   actualSizeZoom,
-  applyRecommended,
-  canDelete,
+  buildPlan,
   clearGroup,
+  deleteIdsOf,
   differingFields,
-  dropRemoved,
-  groupAfterChange,
-  isInside,
   formatLabel,
+  groupAfterChange,
   groupStatus,
+  isInside,
+  keepAll,
   keepOnly,
+  keepsAfterChange,
   keyActionFor,
-  nextUndecided,
+  nextUnselected,
   panView,
   placeImage,
-  setMark,
+  planEntryDeletes,
+  planToKeeps,
   summarize,
-  toggleMark,
+  summarizePlan,
+  toggleKeep,
+  togglePlanKeep,
   zoomView,
 } from "./similar";
 
-const group = (imageIds: number[], keepId = imageIds[0]): SimilarGroup => ({ imageIds, keepId, identical: [] });
+const group = (imageIds: number[]): SimilarGroup => ({ imageIds, identical: [] });
 const image = (id: number, patch: Partial<FaceImage> = {}): FaceImage => ({
   id,
   name: `a/${id}.jpg`,
@@ -35,71 +39,117 @@ const image = (id: number, patch: Partial<FaceImage> = {}): FaceImage => ({
   bytes: 10,
   modifiedAt: 1,
   removed: false,
+  sharpness: null,
   ...patch,
 });
 
-describe("残す・削除の指定", () => {
+describe("残す画像の選択", () => {
   const g = group([0, 1, 2]);
 
-  it("選んでいる方をもう一度押すと、未判定に戻る", () => {
-    const marked = toggleMark(g, {}, 1, "delete");
-    expect(marked).toEqual({ 1: "delete" });
-    expect(toggleMark(g, marked, 1, "delete")).toEqual({});
-    expect(toggleMark(g, marked, 1, "keep")).toEqual({ 1: "keep" });
-  });
-
-  it("組の全部は削除にできない", () => {
-    const two = setMark(g, setMark(g, {}, 0, "delete"), 1, "delete");
-    expect(canDelete(g, two, 2)).toBe(false);
-    expect(setMark(g, two, 2, "delete")).toBe(two);
-    expect(setMark(g, two, 2, "keep")).toEqual({ 0: "delete", 1: "delete", 2: "keep" });
-    // 指定済みの画像は、そのまま削除にしておける
-    expect(canDelete(g, two, 1)).toBe(true);
-  });
-
-  it("これだけ残すと、この組を何もしない", () => {
-    const only = keepOnly(g, { 0: "keep", 9: "delete" }, 1);
-    expect(only).toEqual({ 0: "delete", 1: "keep", 2: "delete", 9: "delete" });
-    expect(clearGroup(g, only)).toEqual({ 9: "delete" });
-    expect(keepOnly(g, {}, 5)).toEqual({});
-  });
-
-  it("組の状態と、集計", () => {
-    const groups = [g, group([3, 4])];
+  it("1 枚も選んでいない組は、何も削除しない", () => {
+    expect(deleteIdsOf(g, {})).toEqual([]);
     expect(groupStatus(g, {})).toBe("none");
-    expect(groupStatus(g, { 0: "keep" })).toBe("partial");
-    const marks = keepOnly(g, { 3: "keep" }, 0);
-    expect(groupStatus(g, marks)).toBe("done");
-    const images = [0, 1, 2, 3, 4].map((i) => image(i, { bytes: i * 100 }));
-    expect(summarize(groups, marks, images)).toEqual({
-      decidedGroups: 1,
+    // ほかの組の選択は影響しない
+    expect(deleteIdsOf(g, { 9: true })).toEqual([]);
+  });
+
+  it("1 枚でも選ぶと、選んでいない画像が削除の対象になる", () => {
+    const one = toggleKeep(g, {}, 1);
+    expect(deleteIdsOf(g, one)).toEqual([0, 2]);
+    expect(groupStatus(g, one)).toBe("delete");
+    // もう一度で外すと、何もしない状態に戻る
+    expect(deleteIdsOf(g, toggleKeep(g, one, 1))).toEqual([]);
+    expect(toggleKeep(g, one, 7)).toBe(one);
+  });
+
+  it("これだけ残す・全部残す・選択を消す", () => {
+    expect(keepOnly(g, { 0: true, 9: true }, 2)).toEqual({ 2: true, 9: true });
+    const all = keepAll(g, { 9: true });
+    expect(groupStatus(g, all)).toBe("all");
+    expect(deleteIdsOf(g, all)).toEqual([]);
+    expect(clearGroup(g, all)).toEqual({ 9: true });
+  });
+
+  it("どの選び方でも、組の全部は削除にならない", () => {
+    for (let mask = 0; mask < 8; mask += 1) {
+      const keeps = Object.fromEntries([0, 1, 2].filter((id) => mask & (1 << id)).map((id) => [id, true as const]));
+      expect(deleteIdsOf(g, keeps).length).toBeLessThan(3);
+    }
+  });
+
+  it("集計と、次の未選択の組", () => {
+    const groups = [g, group([3, 4]), group([5, 6])];
+    const keeps = { 0: true as const, 3: true as const, 4: true as const };
+    const images = [0, 1, 2, 3, 4, 5, 6].map((i) => image(i, { bytes: i * 100 }));
+    expect(summarize(groups, keeps, images)).toEqual({
+      selectedGroups: 2,
       deleteGroups: 1,
       deleteIds: [1, 2],
       deleteBytes: 300,
-      undecidedImages: 1,
     });
+    expect(nextUnselected(groups, keeps, 0)).toBe(2);
+    expect(nextUnselected(groups, keeps, 2)).toBe(2);
+    expect(nextUnselected(groups, { ...keeps, 5: true }, 0)).toBeNull();
+    expect(nextUnselected([], {}, 0)).toBeNull();
+  });
+});
+
+describe("おすすめ以外のまとめての削除", () => {
+  const groups = [group([0, 1, 2]), group([3, 4]), group([5, 6])];
+  const images = [0, 1, 2, 3, 4, 5, 6].map((i) => image(i));
+  const recommended = (g: SimilarGroup) => g.imageIds[0];
+
+  it("未選択の組はおすすめを残し、自分の選択を優先し、全部残す組は含めない", () => {
+    const plan = buildPlan(groups, { 4: true, 5: true, 6: true }, recommended);
+    expect(plan.map((e) => [e.keep, e.manual])).toEqual([
+      [[0], false],
+      [[4], true],
+    ]);
+    expect(summarizePlan(plan, images)).toEqual({ deleteIds: [1, 2, 3], deleteBytes: 30, groups: 2, manualGroups: 1 });
   });
 
-  it("おすすめの適用は、手で指定した組を変えない", () => {
-    const groups = [group([0, 1, 2], 2), group([3, 4], 4)];
-    const applied = applyRecommended(groups, { 3: "keep" });
-    expect(applied).toEqual({ marks: { 0: "delete", 1: "delete", 2: "keep", 3: "keep" }, groups: 1, deletes: 2 });
+  it("おすすめが決められない組は、削除しない", () => {
+    expect(buildPlan(groups, {}, () => null)).toEqual([]);
+    expect(buildPlan(groups, {}, () => 99)).toEqual([]);
   });
 
-  it("次の未判定の組へ進み、末尾の次は先頭へ戻る", () => {
-    const groups = [group([0, 1]), group([2, 3]), group([4, 5])];
-    const done = keepOnly(groups[1], keepOnly(groups[2], {}, 4), 2);
-    expect(nextUndecided(groups, done, 0)).toBe(0);
-    expect(nextUndecided(groups, {}, 2)).toBe(0);
-    expect(nextUndecided(groups, keepOnly(groups[0], done, 0), 0)).toBeNull();
-    expect(nextUndecided([], {}, 0)).toBeNull();
+  it("最後の 1 枚は外せず、対象から外した組は削除しない", () => {
+    const [entry] = buildPlan(groups, {}, recommended);
+    expect(togglePlanKeep(entry, 0)).toBe(entry);
+    const two = togglePlanKeep(entry, 2);
+    expect(two.keep).toEqual([0, 2]);
+    expect(planEntryDeletes(two)).toEqual([1]);
+    expect(togglePlanKeep(two, 0).keep).toEqual([2]);
+    expect(planEntryDeletes({ ...entry, included: false })).toEqual([]);
+    expect(planEntryDeletes({ ...entry, keep: [] })).toEqual([]);
+  });
+
+  it("反映すると各組の選択になり、対象から外した組は元の選択のまま", () => {
+    const plan = buildPlan(groups, {}, recommended);
+    const next = planToKeeps({}, [plan[0], { ...plan[1], included: false }, plan[2]]);
+    expect(next).toEqual({ 0: true, 5: true });
   });
 });
 
 describe("整理の後", () => {
-  it("整理した画像の指定だけを消す", () => {
-    const images = [image(0, { removed: true }), image(1), image(2)];
-    expect(dropRemoved({ 0: "delete", 1: "delete", 2: "keep" }, images)).toEqual({ 1: "delete", 2: "keep" });
+  const images = (removed: number[]) => [0, 1, 2, 3, 4].map((i) => image(i, { removed: removed.includes(i) }));
+
+  it("整理した画像と、組に入らなくなった画像の選択は消し、変えなかった組の選択は保つ", () => {
+    // 0-1-2 の組で 0 を残して 1・2 を削除 → 組は消える。3-4 の組は 4 の削除に失敗した
+    const next = keepsAfterChange({ 0: true, 3: true }, images([]), { images: images([1, 2]), groups: [group([3, 4])] });
+    expect(next).toEqual({ 3: true });
+  });
+
+  it("全部残した画像が複数ある組は、選択を保つ", () => {
+    const next = keepsAfterChange({ 0: true, 1: true }, images([]), { images: images([2]), groups: [group([0, 1])] });
+    expect(next).toEqual({ 0: true, 1: true });
+  });
+
+  it("戻ってきた画像がある組は、選択を消す(戻った画像が削除の対象にならない)", () => {
+    const after = { images: images([]), groups: [group([0, 1, 2]), group([3, 4])] };
+    const next = keepsAfterChange({ 0: true, 1: true, 3: true }, images([2]), after);
+    expect(next).toEqual({ 3: true });
+    expect(deleteIdsOf(after.groups[0], next)).toEqual([]);
   });
 
   it("同じ組が残っていれば表示を保ち、消えたら同じ位置の組にする", () => {
@@ -142,29 +192,37 @@ describe("キー操作", () => {
   });
   const body = { tag: "BODY", role: null, editable: false };
 
-  it("割り当てた操作を返す", () => {
-    expect(keyActionFor(press("K"), body)).toBe("keep");
-    expect(keyActionFor(press("d"), body)).toBe("delete");
-    expect(keyActionFor(press("s"), body)).toBe("keepOnly");
-    expect(keyActionFor(press("ArrowDown"), body)).toBe("nextGroup");
-    expect(keyActionFor(press("Enter"), body)).toBe("nextUndecided");
-    expect(keyActionFor(press("x"), body)).toBeNull();
+  it("割り当てた操作を返し、数字は左から何枚目かになる", () => {
+    expect(keyActionFor(press("K"), body)).toEqual({ type: "toggleKeep" });
+    expect(keyActionFor(press("1"), body)).toEqual({ type: "toggleNumber", index: 0 });
+    expect(keyActionFor(press("9"), body)).toEqual({ type: "toggleNumber", index: 8 });
+    expect(keyActionFor(press("s"), body)).toEqual({ type: "keepOnly" });
+    expect(keyActionFor(press("a"), body)).toEqual({ type: "keepAll" });
+    expect(keyActionFor(press("Delete"), body)).toEqual({ type: "trashRest" });
+    expect(keyActionFor(press("Backspace"), body)).toEqual({ type: "trashRest" });
+    expect(keyActionFor(press("ArrowDown"), body)).toEqual({ type: "nextGroup" });
+    expect(keyActionFor(press("Enter"), body)).toEqual({ type: "nextUnselected" });
+    // 削除の指定は無くした
+    expect(keyActionFor(press("d"), body)).toBeNull();
+    expect(keyActionFor(press("0"), body)).toBeNull();
   });
 
   it("修飾キー、文字の入力中、ボタン上の Enter と Space は扱わない", () => {
-    expect(keyActionFor(press("d", { ctrlKey: true }), body)).toBeNull();
+    expect(keyActionFor(press("Delete", { ctrlKey: true }), body)).toBeNull();
     expect(keyActionFor(press("k", { metaKey: true }), body)).toBeNull();
-    expect(keyActionFor(press("d"), { tag: "INPUT", role: null, editable: false })).toBeNull();
+    expect(keyActionFor(press("Backspace"), { tag: "INPUT", role: null, editable: false })).toBeNull();
     expect(keyActionFor(press("ArrowLeft"), { tag: "SPAN", role: "slider", editable: false })).toBeNull();
     const button = { tag: "BUTTON", role: null, editable: false };
     expect(keyActionFor(press("Enter"), button)).toBeNull();
     expect(keyActionFor(press(" "), button)).toBeNull();
-    expect(keyActionFor(press("d"), button)).toBe("delete");
+    expect(keyActionFor(press("Delete"), button)).toEqual({ type: "trashRest" });
   });
 
-  it("押したままでは、移動だけを繰り返す", () => {
-    expect(keyActionFor(press("d", { repeat: true }), body)).toBeNull();
-    expect(keyActionFor(press("ArrowRight", { repeat: true }), body)).toBe("nextImage");
+  it("押したままでは、移動だけを繰り返す(削除は繰り返さない)", () => {
+    expect(keyActionFor(press("Delete", { repeat: true }), body)).toBeNull();
+    expect(keyActionFor(press("1", { repeat: true }), body)).toBeNull();
+    expect(keyActionFor(press("Enter", { repeat: true }), body)).toBeNull();
+    expect(keyActionFor(press("ArrowRight", { repeat: true }), body)).toEqual({ type: "nextImage" });
   });
 });
 

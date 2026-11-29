@@ -80,6 +80,8 @@ export interface FaceImage {
   modifiedAt: number | null;
   /** 整理(削除・移動)して、無いものとして扱う。 */
   removed: boolean;
+  /** 鮮明さ(ぼけの少なさの目安。画質の総合的な判定ではない)。類似画像を調べていなければ null。 */
+  sharpness: number | null;
 }
 
 /** 調べる内容(docs/57 §3.0)。どちらかは true にする。 */
@@ -92,8 +94,6 @@ export type SimilarLevel = "near" | "similar";
 
 export interface SimilarGroup {
   imageIds: number[];
-  /** 残すおすすめ(画質の判定ではない)。 */
-  keepId: number;
   /** 中身が全く同じファイルの集まり(2 枚以上のものだけ)。 */
   identical: number[][];
 }
@@ -178,6 +178,8 @@ export interface FacesCleanupProgress {
 export interface FacesCleanupOutcome {
   /** 整理できた(取り消しでは、戻せた)枚数。 */
   done: number;
+  /** 中止して、処理しなかった枚数。 */
+  cancelled: number;
   skipped: { name: string; reason: string }[];
   result: FacesResult;
 }
@@ -191,6 +193,9 @@ export const facesCleanupTrash = (runId: string, imageIds: number[]) =>
 /** 直前に選んだフォルダへ移動する。 */
 export const facesCleanupMove = (runId: string, imageIds: number[]) =>
   invoke<FacesCleanupOutcome>("faces_cleanup_move", { runId, imageIds });
+
+/** 実行中のゴミ箱への移動・移動を中止する。処理中の 1 ファイルは最後まで行う。 */
+export const facesCleanupCancel = (runId: string) => invoke<void>("faces_cleanup_cancel", { runId });
 
 export const facesCleanupUndo = (runId: string) => invoke<FacesCleanupOutcome>("faces_cleanup_undo", { runId });
 

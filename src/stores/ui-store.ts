@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { Criteria } from "@/lib/faces/recommend";
 import { type Density, defaultUiState, type GenerateMode, parseUiState, type UiState } from "@/lib/ui-state";
 
 import { useSettingsStore } from "./settings-store";
@@ -18,16 +19,19 @@ interface UiStoreState extends UiState {
   setWidth: (id: string, width: number) => void;
   setCurrentProjectId: (id: string | null) => void;
   setGalleryScope: (scope: string) => void;
+  setSimilarCriteria: (criteria: Criteria) => void;
 }
 
 function scheduleSave(get: () => UiStoreState) {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
-    const { density, generateMode, panels, widths, currentProjectId, galleryScope } = get();
+    const { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria } = get();
     // 保存に失敗しても画面は動く(次の変更でやり直す)
     void useSettingsStore
       .getState()
-      .update({ uiState: { density, generateMode, panels, widths, currentProjectId, galleryScope } })
+      .update({
+        uiState: { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria },
+      })
       .catch(() => {});
   }, SAVE_DELAY_MS);
 }
@@ -58,6 +62,10 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
   },
   setGalleryScope: (galleryScope) => {
     set({ galleryScope });
+    scheduleSave(get);
+  },
+  setSimilarCriteria: (similarCriteria) => {
+    set({ similarCriteria });
     scheduleSave(get);
   },
 }));
