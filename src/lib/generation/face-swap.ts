@@ -5,8 +5,8 @@ import { REFERENCE_RESOLUTIONS } from "./reference";
 /** 顔の入れ替えに対応するモデル種別(Qwen-Image 2.1 のみ。docs/42 Q-329)。 */
 export const supportsFaceSwap = (kind: GenerationParams["model"]["kind"]) => kind === "qwen_image";
 
-/** 対象画像を一度に取り込む枚数の上限の目安(Rust の `MAX_PICK_MANY` と同じ。docs/42 Q-348)。 */
-export const MAX_FACE_SWAP_TARGETS = 50;
+/** 対象画像を一度に取り込む枚数の上限の目安(Rust の `MAX_PICK_MANY` と同じ。docs/54 §8)。 */
+export const MAX_FACE_SWAP_TARGETS = 100;
 
 /** 後段合成の顔検出モデルの既定(Rust の `FACE_SWAP_DETECTOR` と同じ)。 */
 export const FACE_SWAP_DETECTOR = "bbox/face_yolov9c.pt";
