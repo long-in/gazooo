@@ -12,6 +12,7 @@ use crate::services::assistant::AssistantService;
 use crate::services::faces::FacesService;
 use crate::services::images::ImageService;
 use crate::services::jobs::JobService;
+use crate::services::project_export::ProjectExportService;
 use crate::services::settings;
 use crate::services::users::{AuthKind, DeleteResult, UserService, UserSummary};
 
@@ -85,6 +86,7 @@ pub async fn user_logout(
     jobs: State<'_, Arc<JobService>>,
     assistant: State<'_, Arc<AssistantService>>,
     faces: State<'_, Arc<FacesService>>,
+    exports: State<'_, Arc<ProjectExportService>>,
     cancel_jobs: Option<bool>,
 ) -> AppResult<()> {
     if !users.is_logged_in() {
@@ -103,6 +105,8 @@ pub async fn user_logout(
     assistant.cancel_all();
     // 顔の解析と結果は、次のユーザーに引き継がない(docs/53 §7)
     faces.discard();
+    // 切り替え前のユーザーの画像を書き出し続けない(docs/56 §4.4)
+    exports.cancel(None);
     users.logout()
 }
 

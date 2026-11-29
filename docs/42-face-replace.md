@@ -243,7 +243,7 @@ interface FaceSwapParams {
 
 ## 14. 実装時の判断(設計との差異・補足。2026-11-23)
 
-- **新しい IPC `input_image_pick_many`(§6.1 は「新しい IPC は不要」としていた)**: 対象画像を一度に複数選ぶため、Rust 側でファイル選択ダイアログ(複数選択)を開いて取り込む。パスはフロントから受け取らない(`input_image_pick` と同じ)。一度に取り込む上限は 50 枚(Q-348)。
+- **新しい IPC `input_image_pick_many`(§6.1 は「新しい IPC は不要」としていた)**: 対象画像を一度に複数選ぶため、Rust 側でファイル選択ダイアログ(複数選択)を開いて取り込む。パスはフロントから受け取らない(`input_image_pick` と同じ)。一度に取り込む上限は 100 枚(Q-348 は 50 枚。54 §8 で 100 枚に変更)。対象画像の合計の上限も 100 枚。
 - **`FaceSwapParams.detector` を追加**(§4.1 には無かった): 後段合成の顔検出モデル(既定 `bbox/face_yolov9c.pt`)。画面には出さない。検証は `bbox/` で始まる安全な名前だけ。
 - **`engine_status.features` に `faceSwap` と `faceSwapComposite` を追加**(§6.1 は `faceSwap` のみ): `faceSwap` = 参照画像つき生成 + `LoraLoaderModelOnly` + 顔入れ替え LoRA の導入。`faceSwapComposite` = 後段合成の 9 ノード(検出・マスク・`GetImageSize`・`ImageScale`・`ImageCompositeMasked` など)がそろっていること。合成のノードが無い ComfyUI では、フロントが `keepOutside` を切って投入する(生成自体は可能。Q-331)。
 - **後段合成のノード**: §5.1 のほか、元画像のサイズを得るために `GetImageSize`(コアノード)を使う(サイズをワークフローへ直接書かないため)。ノード ID は 110(LoRA)・111〜119(合成)。

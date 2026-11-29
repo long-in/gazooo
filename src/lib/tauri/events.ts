@@ -15,6 +15,7 @@ import type { InstallState } from "./engine-install";
 import type { EngineProcState } from "./engine-process";
 import type { ImageExportDone, ImageExportProgress } from "./images";
 import type { ImageItem, Job, JobProgress } from "./jobs";
+import type { ProjectExportDone, ProjectExportProgress } from "./project-export";
 import type { LlmInstallState, LlmState } from "./llm";
 import type { DownloadState } from "./models";
 
@@ -44,6 +45,13 @@ export const onImageCreated = (handler: (image: ImageItem) => void) =>
 
 export const onImageDeleted = (handler: (payload: { ids: string[] }) => void) =>
   subscribe<{ ids: string[] }>("image://deleted", handler);
+
+/** プロジェクトの一括ダウンロードの進捗・結果(docs/56 §5)。 */
+export const onProjectExportProgress = (handler: (p: ProjectExportProgress) => void) =>
+  subscribe<ProjectExportProgress>("project-export://progress", handler);
+
+export const onProjectExportDone = (handler: (d: ProjectExportDone) => void) =>
+  subscribe<ProjectExportDone>("project-export://done", handler);
 
 /** プロジェクトの作成・更新・削除・並べ替え・件数の変化(docs/40 §7)。 */
 export const onProjectChanged = (handler: () => void) =>

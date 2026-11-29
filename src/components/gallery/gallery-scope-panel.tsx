@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, ChevronUp, FolderPlus, Layers, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Star, Tag } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Download, FolderPlus, Layers, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Star, Tag } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { ProjectDot } from "@/components/projects/project-dot";
@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLanguage, useT } from "@/lib/i18n/use-t";
+import { initialSelection } from "@/lib/projects/export-selection";
 import { type ScopeEntry, sameEntry } from "@/lib/projects/scope";
 import { filterProjects, formatCount, moveIndex, NARROW_WIDTH, PROJECT_FILTER_THRESHOLD } from "@/lib/projects/scope-nav";
 import type { Project } from "@/lib/tauri/projects";
 import { cn } from "@/lib/utils";
+import { useProjectExportStore } from "@/stores/project-export-store";
 import { useProjectStore } from "@/stores/project-store";
 import { useUiStore } from "@/stores/ui-store";
 
@@ -33,6 +35,11 @@ export function GalleryScopePanel({ active, onSelect }: { active: ScopeEntry; on
   const saved = useUiStore((s) => s.panels[SCOPE_PANEL_ID]);
   const projectsOpen = useUiStore((s) => s.panels[SCOPE_PROJECTS_ID] !== false);
   const dialogs = useProjectDialogs();
+  const exportRun = useProjectExportStore((s) => s.run);
+  const openExport = (selected: string[]) => useProjectExportStore.getState().openDialog(selected);
+  const exportLabel = exportRun
+    ? t("projectExport.buttonRunning").replace("{done}", String(exportRun.done)).replace("{total}", String(exportRun.total))
+    : t("projectExport.button");
   const [query, setQuery] = useState("");
   const [menuId, setMenuId] = useState<string | null>(null);
   // 狭いウィンドウでは既定で折りたたむ(保存値があればそちらが優先。§11.4)
@@ -84,6 +91,17 @@ export function GalleryScopePanel({ active, onSelect }: { active: ScopeEntry; on
         {fixed.map((f) => railBtn(f.key, f.entry, f.icon, f.label, f.count))}
         <div className="my-1 h-px w-5 bg-border" />
         {projects.map((p) => railBtn(p.id, { projectId: p.id }, <ProjectDot color={p.color} />, p.name, p.imageCount))}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="mt-auto shrink-0"
+          aria-label={exportLabel}
+          title={exportLabel}
+          onClick={() => openExport(initialSelection(active))}
+        >
+          <Download className={cn(exportRun && "animate-pulse")} />
+        </Button>
       </nav>
     );
   }
@@ -192,6 +210,10 @@ export function GalleryScopePanel({ active, onSelect }: { active: ScopeEntry; on
                       open={menuId === p.id}
                       onOpenChange={(v) => setMenuId(v ? p.id : null)}
                       onEdit={() => dialogs.open({ kind: "edit", project: p })}
+                      onDownload={() => {
+                        setMenuId(null);
+                        openExport([p.id]);
+                      }}
                       onDelete={() => dialogs.open({ kind: "delete", project: p })}
                       onMove={(delta) => {
                         const ids = projects.map((x) => x.id);
@@ -207,7 +229,7 @@ export function GalleryScopePanel({ active, onSelect }: { active: ScopeEntry; on
           </>
         )}
       </div>
-      <div className="border-t p-3">
+      <div className="flex flex-col gap-2 border-t p-3">
         <Button
           type="button"
           variant="outline"
@@ -217,6 +239,17 @@ export function GalleryScopePanel({ active, onSelect }: { active: ScopeEntry; on
         >
           <FolderPlus />
           {t("project.new")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-full justify-start tabular-nums"
+          title={exportLabel}
+          onClick={() => openExport(initialSelection(active))}
+        >
+          <Download />
+          <span className="truncate">{exportLabel}</span>
         </Button>
       </div>
       {dialogs.element}
@@ -231,6 +264,7 @@ function ProjectMenu({
   open,
   onOpenChange,
   onEdit,
+  onDownload,
   onDelete,
   onMove,
 }: {
@@ -240,6 +274,7 @@ function ProjectMenu({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onEdit: () => void;
+  onDownload: () => void;
   onDelete: () => void;
   onMove: (delta: -1 | 1) => void;
 }) {
@@ -263,6 +298,9 @@ function ProjectMenu({
       <PopoverContent align="end" className="flex w-44 flex-col gap-1 p-2">
         <Button type="button" size="sm" variant="ghost" className={menuItem} onClick={onEdit}>
           {t("project.rename")}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" className={menuItem} onClick={onDownload}>
+          {t("projectExport.menu")}
         </Button>
         <Button type="button" size="sm" variant="ghost" className={menuItem} disabled={first} onClick={() => onMove(-1)}>
           <ChevronUp />

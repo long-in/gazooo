@@ -84,8 +84,8 @@ export function withReferenceImageMoved(params: GenerationParams, index: number,
   return { ...params, reference: { ...current, images } };
 }
 
-/** `<image1>` に指定できる画像の上限(docs/54 Q-474)。 */
-export const MAX_REFERENCE_TARGETS = 50;
+/** `<image1>` に指定できる画像の上限(docs/54 §8)。 */
+export const MAX_REFERENCE_TARGETS = 100;
 
 /** フォームの参照画像の状態。`extraTargets` は 2 枚目以降の `<image1>`(docs/54 §3.1)。 */
 export interface ReferenceState {

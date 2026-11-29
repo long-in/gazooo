@@ -184,7 +184,7 @@ fn store_png(root: &Path, png: Vec<u8>, width: u32, height: u32) -> AppResult<In
 }
 
 /// 1 回のドロップで取り込む枚数の上限(docs/55 §3.3)。
-pub const MAX_DROP_IMAGES: usize = 50;
+pub const MAX_DROP_IMAGES: usize = 100;
 
 /// ドロップされたファイルの一時保持(docs/55 §3.2)。メモリのみ・直近の 1 回分だけ。
 /// パスはここから外(フロントエンド)へ出さない。

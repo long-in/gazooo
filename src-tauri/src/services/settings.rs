@@ -242,6 +242,21 @@ pub fn set_export_dir(conn: &Connection, dir: &str) -> AppResult<()> {
     )
 }
 
+const KEY_PROJECT_EXPORT_DIR: &str = "projects.export_dir";
+
+/// プロジェクトの一括ダウンロードの保存先(docs/56 §2.2)。
+pub fn get_project_export_dir(conn: &Connection) -> AppResult<Option<String>> {
+    Ok(parse(get_raw(conn, KEY_PROJECT_EXPORT_DIR)?))
+}
+
+pub fn set_project_export_dir(conn: &Connection, dir: &str) -> AppResult<()> {
+    set_raw(
+        conn,
+        KEY_PROJECT_EXPORT_DIR,
+        &serde_json::Value::String(dir.to_owned()),
+    )
+}
+
 fn validate_url(url: &str) -> AppResult<String> {
     let url = url.trim().trim_end_matches('/');
     let rest = url

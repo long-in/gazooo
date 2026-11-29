@@ -59,8 +59,8 @@ pub async fn input_image_pick_many(
     Ok(out)
 }
 
-/// `input_image_pick_many` で一度に取り込む枚数の上限(docs/42 Q-348)。
-const MAX_PICK_MANY: usize = 50;
+/// `input_image_pick_many` で一度に取り込む枚数の上限(docs/54 §8)。
+const MAX_PICK_MANY: usize = 100;
 
 /// 生成ページに画像の指定欄がある間だけ、ファイルのドロップを受け付ける(docs/55)。
 #[tauri::command]
