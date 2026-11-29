@@ -174,7 +174,8 @@ export function GalleryView() {
             </Button>
           ))}
         </div>
-        {activeScope === "unassigned" && <OrganizeByFaceButton />}
+        {activeScope === "unassigned" && <OrganizeByFaceButton place={null} />}
+        {typeof activeScope === "object" && <OrganizeByFaceButton place={activeScope.projectId} />}
         <DeleteNonFavorites scopeName={heading.name} searching={text.trim() !== ""} favoritesScope={activeScope === "favorites"} />
       </div>
 

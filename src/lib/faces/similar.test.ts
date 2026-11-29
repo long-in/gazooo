@@ -40,6 +40,7 @@ const image = (id: number, patch: Partial<FaceImage> = {}): FaceImage => ({
   modifiedAt: 1,
   removed: false,
   sharpness: null,
+  projectId: null,
   ...patch,
 });
 

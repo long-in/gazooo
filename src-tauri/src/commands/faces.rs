@@ -238,17 +238,20 @@ pub async fn faces_cleanup_undo(svc: Svc<'_>, run_id: String) -> AppResult<Clean
     blocking(move || service.cleanup_undo(&run_id)).await
 }
 
-/// ギャラリーの未分類の画像を、解析の対象にする。
+/// ギャラリーの画像(未分類と、指定したプロジェクト)を、解析の対象にする。
 #[tauri::command]
 pub async fn faces_use_gallery(
     svc: Svc<'_>,
     db: State<'_, Db>,
     paths: State<'_, AppPaths>,
     order: Order,
+    unassigned: bool,
+    project_ids: Vec<String>,
 ) -> AppResult<InputView> {
     let current = db.call(|c| settings::load(c)).await?;
     let root = paths.resolve_images_dir(&current);
-    svc.use_gallery(&db, &root, order).await
+    svc.use_gallery(&db, &root, unassigned, project_ids, order)
+        .await
 }
 
 #[tauri::command]

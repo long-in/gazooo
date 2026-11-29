@@ -57,7 +57,8 @@ export type AnalyzeBlock =
   | "noInput"
   | "noImages"
   | "tooMany"
-  | "noUnassigned";
+  | "noSelection"
+  | "noGalleryImages";
 
 export const FACES_ONLY: FacesKinds = { faces: true, similar: false };
 
@@ -65,11 +66,11 @@ export const FACES_ONLY: FacesKinds = { faces: true, similar: false };
 export const effectiveKinds = (source: FacesSource, kinds: FacesKinds): FacesKinds =>
   source === "gallery" ? FACES_ONLY : kinds;
 
-/** 解析を始められない理由。始められるなら null。`unassigned` はギャラリーの未分類の枚数。 */
+/** 解析を始められない理由。始められるなら null。`gallery` はギャラリーで選んだ場所の数と画像の合計。 */
 export function analyzeBlockReason(
   status: FacesStatus,
   source: FacesSource = "folder",
-  unassigned = 0,
+  gallery: { places: number; images: number } = { places: 0, images: 0 },
   kinds: FacesKinds = FACES_ONLY,
 ): AnalyzeBlock | null {
   if (status.running) return "running";
@@ -79,7 +80,10 @@ export function analyzeBlockReason(
   if (wanted.faces && !status.modelInstalled) return "model";
   if (wanted.faces && !status.vcRuntime.ok) return "vcRuntime";
   // ギャラリーの対象は、解析を始めるときに選ぶ
-  if (source === "gallery") return unassigned === 0 ? "noUnassigned" : null;
+  if (source === "gallery") {
+    if (gallery.places === 0) return "noSelection";
+    return gallery.images === 0 ? "noGalleryImages" : null;
+  }
   const input = folderInput(status);
   if (!input) return "noInput";
   if (input.images === 0) return "noImages";

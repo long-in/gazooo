@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { hasChoices } from "@/lib/faces/assign";
+import { normalizeSelection, selectionSize } from "@/lib/faces/gallery";
 import { MAX_IMAGES, analyzeBlockReason, effectiveKinds, folderInput } from "@/lib/faces/review";
 import type { MessageKey } from "@/lib/i18n";
 import { useErrorMessage, useT } from "@/lib/i18n/use-t";
@@ -19,6 +20,7 @@ import { useFacesStore } from "@/stores/faces-store";
 import { useProjectStore } from "@/stores/project-store";
 
 import { clearThumbnails } from "./face-thumb";
+import { GallerySourcePicker } from "./gallery-source-picker";
 import { ReviewPanel } from "./review-panel";
 import { SimilarPanel } from "./similar-panel";
 import { clearImageThumbnails } from "./similar-thumb";
@@ -214,15 +216,22 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
   const source = useFacesStore((s) => s.source);
   const setSource = useFacesStore((s) => s.setSource);
   const unassigned = useProjectStore((s) => s.totals.unassigned);
+  const projects = useProjectStore((s) => s.projects);
+  const projectsLoaded = useProjectStore((s) => s.loaded);
+  const stored = useFacesStore((s) => s.gallery);
+  const setGallery = useFacesStore((s) => s.setGallery);
+  // 無くなったプロジェクトは、選択から外して扱う(一覧を読み込む前は、そのまま)
+  const selection = projectsLoaded ? normalizeSelection(stored, projects) : stored;
+  const chosen = selectionSize(selection, projects, unassigned);
   const [order, setOrder] = useState<FacesGalleryOrder>("newest");
   const [confirm, setConfirm] = useState(false);
   const [picking, setPicking] = useState(false);
   const { pickInput, analyze, analyzeGallery, cancel } = useFacesStore.getState();
-  const block = analyzeBlockReason(status, source, unassigned, kinds);
+  const block = analyzeBlockReason(status, source, chosen, kinds);
   const wanted = effectiveKinds(source, kinds);
   const running = status.running;
   const input = folderInput(status);
-  const over = unassigned - MAX_IMAGES;
+  const over = chosen.images - MAX_IMAGES;
 
   async function pick() {
     setPicking(true);
@@ -230,7 +239,7 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
     setPicking(false);
   }
 
-  const start = () => void (source === "gallery" ? analyzeGallery(order) : analyze()).catch(onError);
+  const start = () => void (source === "gallery" ? analyzeGallery(order, selection) : analyze()).catch(onError);
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border p-4 text-sm">
@@ -292,7 +301,10 @@ function InputPanel({ status, onError }: { status: FacesStatus; onError: (e: unk
         </>
       ) : (
         <>
-          <p>{t("faces.gallery.count").replace("{n}", String(unassigned))}</p>
+          <div className="flex items-center gap-3">
+            <span className="w-24 shrink-0 font-medium">{t("faces.gallery.select")}</span>
+            <GallerySourcePicker selection={selection} disabled={running !== null} onChange={setGallery} />
+          </div>
           {over > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <span>{t("faces.gallery.over").replace("{n}", String(over))}</span>

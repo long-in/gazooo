@@ -15,7 +15,7 @@ pub mod runtime;
 pub mod scan;
 pub mod similar;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,7 +34,7 @@ use crate::services::jobs::join_rel;
 use crate::services::models::download::{CancelMode, DownloadPolicy, Outcome, Phase};
 use analyze::{Analysis, Stop};
 use cleanup::{CleanupProgress, CleanupState};
-use gallery::{Applied, Destination, GroupPlan, Order, Target, UndoOutcome};
+use gallery::{Applied, Destination, GalleryImage, GroupPlan, Order, Target, UndoOutcome};
 use infer::{FaceBackend, OnnxBackend};
 use model::AssetSet;
 use review::{Group, Grouping, MoveTarget};
@@ -65,6 +65,8 @@ pub struct InputView {
     pub too_many: bool,
     /// ギャラリーで、上限を超えて対象外になる枚数。
     pub excluded: usize,
+    /// ギャラリーで、対象に選んだ場所(`null` = 未分類)。フォルダでは空。
+    pub sources: Vec<Option<String>>,
 }
 
 /// 解析の対象。
@@ -72,7 +74,7 @@ pub struct InputView {
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Folder,
-    /// ギャラリーの未分類の画像(§15)。
+    /// ギャラリーの画像(§15・§18)。
     Gallery,
 }
 
@@ -106,8 +108,19 @@ pub struct AssignPreview {
     pub new_projects: usize,
     pub existing_projects: usize,
     pub moving: usize,
-    /// 解析した画像のうち、未分類に残る枚数。
+    /// 解析した画像のうち、元の場所に残る枚数。
     pub remaining: usize,
+    /// `moving` の、元の場所ごとの内訳(0 枚の場所は含めない)。
+    pub moves: Vec<SourceMoves>,
+}
+
+/// 1 つの元の場所から移す枚数。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMoves {
+    /// `None` = 未分類。
+    pub project_id: Option<String>,
+    pub moving: usize,
 }
 
 /// 振り分けた結果。
@@ -216,6 +229,8 @@ pub struct ImageView {
     pub removed: bool,
     /// 鮮明さ(ぼけの少なさの目安)。類似画像を調べていなければ `None`。
     pub sharpness: Option<f32>,
+    /// ギャラリーの画像の、解析した時点の所属。未分類とフォルダの画像は `None`。
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -238,6 +253,8 @@ pub struct FailedView {
 pub struct ResultView {
     pub run_id: String,
     pub source: Source,
+    /// ギャラリーで、対象に選んだ場所(`null` = 未分類)。フォルダでは空。
+    pub sources: Vec<Option<String>>,
     /// 振り分け済みなら、その結果(取り消すまで、修正と再実行はできない)。
     pub assigned: Option<AssignOutcome>,
     pub input_dir: String,
@@ -328,15 +345,17 @@ struct Input {
 }
 
 struct GalleryInput {
-    /// ファイルの場所から、画像の id を引く。
-    ids: HashMap<PathBuf, String>,
+    /// ファイルの場所から、画像を引く。
+    images: HashMap<PathBuf, GalleryImage>,
+    sources: Vec<Option<String>>,
     excluded: usize,
 }
 
 /// 結果が持つ、ギャラリーの画像との対応。
 struct GalleryHeld {
-    /// 解析結果の画像番号の順。
-    ids: Vec<String>,
+    /// 解析結果の画像番号の順。所属は、解析した時点の元の場所。
+    images: Vec<GalleryImage>,
+    sources: Vec<Option<String>>,
     /// 解析の対象にした枚数(失敗した画像を含む)。
     targets: usize,
     applied: Option<Applied>,
@@ -375,6 +394,10 @@ impl Held {
             } else {
                 Source::Folder
             },
+            sources: self
+                .gallery
+                .as_ref()
+                .map_or_else(Vec::new, |g| g.sources.clone()),
             assigned: self
                 .gallery
                 .as_ref()
@@ -423,6 +446,11 @@ impl Held {
                     modified_at: i.modified.and_then(unix_ms),
                     removed: self.cleanup.removed.contains(&id),
                     sharpness: i.similar.as_ref().map(|f| f.sharpness),
+                    project_id: self
+                        .gallery
+                        .as_ref()
+                        .and_then(|g| g.images.get(id as usize))
+                        .and_then(|g| g.project_id.clone()),
                 })
                 .collect(),
             faces: (0..)
@@ -495,6 +523,10 @@ fn input_view(input: &Input) -> InputView {
         sub_dirs: s.sub_dirs,
         too_many: s.too_many(),
         excluded: input.gallery.as_ref().map_or(0, |g| g.excluded),
+        sources: input
+            .gallery
+            .as_ref()
+            .map_or_else(Vec::new, |g| g.sources.clone()),
     }
 }
 
@@ -698,18 +730,30 @@ impl FacesService {
         Ok(view)
     }
 
-    /// ギャラリーの未分類の画像を、解析の対象にする(§15.2)。`root` は画像の保存先。
-    pub async fn use_gallery(&self, db: &Db, root: &Path, order: Order) -> AppResult<InputView> {
+    /// ギャラリーの画像(未分類と、指定したプロジェクト)を、解析の対象にする(§18.1)。
+    /// `root` は画像の保存先。
+    pub async fn use_gallery(
+        &self,
+        db: &Db,
+        root: &Path,
+        unassigned: bool,
+        project_ids: Vec<String>,
+        order: Order,
+    ) -> AppResult<InputView> {
         Self::ensure_idle(&*self.lock()?)?;
-        let (rows, total) = db
-            .call(move |c| gallery::list_unassigned(c, order, scan::MAX_IMAGES))
+        let (sources, rows, total) = db
+            .call(move |c| {
+                let sources = gallery::check_sources(c, unassigned, &project_ids)?;
+                let (rows, total) = gallery::list_targets(c, &sources, order, scan::MAX_IMAGES)?;
+                Ok((sources, rows, total))
+            })
             .await?;
         let excluded = total - rows.len();
-        let mut ids = HashMap::with_capacity(rows.len());
+        let mut by_path = HashMap::with_capacity(rows.len());
         let mut images = Vec::with_capacity(rows.len());
-        for (id, relative) in rows {
-            let path = join_rel(root, &relative);
-            ids.insert(path.clone(), id);
+        for row in rows {
+            let path = join_rel(root, &row.file_path);
+            by_path.insert(path.clone(), row.image);
             images.push(path);
         }
         self.hold_input(Input {
@@ -718,7 +762,11 @@ impl FacesService {
                 images,
                 sub_dirs: 0,
             },
-            gallery: Some(GalleryInput { ids, excluded }),
+            gallery: Some(GalleryInput {
+                images: by_path,
+                sources,
+                excluded,
+            }),
         })
     }
 
@@ -895,11 +943,17 @@ impl FacesService {
                         DEFAULT_STRICTNESS,
                     );
                     let gallery = input.gallery.as_ref().map(|g| GalleryHeld {
-                        ids: analysis
+                        images: analysis
                             .images
                             .iter()
-                            .map(|i| g.ids.get(&i.path).cloned().unwrap_or_default())
+                            .map(|i| {
+                                g.images.get(&i.path).cloned().unwrap_or(GalleryImage {
+                                    id: String::new(),
+                                    project_id: None,
+                                })
+                            })
                             .collect(),
+                        sources: g.sources.clone(),
                         targets: input.scanned.images.len(),
                         applied: None,
                         busy: false,
@@ -1035,22 +1089,39 @@ impl FacesService {
 
     // ------------------------------------------------------------ ギャラリーの整理(§15)
 
-    /// 振り分け先ごとの画像の id を求める。
-    fn gallery_plan(held: &Held, plan: &[GroupPlan]) -> AppResult<Vec<(Target, Vec<String>)>> {
-        let ids = &held
-            .gallery
-            .as_ref()
-            .ok_or_else(|| AppError::validation("analysis", "ギャラリーの解析結果ではありません"))?
-            .ids;
+    /// 振り分け先ごとの、移す画像を求める。行き先が元の場所と同じ画像は含めない(§18.2)。
+    fn gallery_plan(
+        held: &Held,
+        plan: &[GroupPlan],
+    ) -> AppResult<Vec<(Target, Vec<GalleryImage>)>> {
+        let held_gallery = held.gallery.as_ref().ok_or_else(|| {
+            AppError::validation("analysis", "ギャラリーの解析結果ではありません")
+        })?;
+        // 対象が 1 つのプロジェクトだけなら、そのプロジェクト自身は振り分け先にできない
+        if let [Some(only)] = held_gallery.sources.as_slice()
+            && plan
+                .iter()
+                .any(|p| matches!(&p.target, Target::Existing { project_id } if project_id == only))
+        {
+            return Err(AppError::validation(
+                "plan",
+                "解析の対象にしたプロジェクトは、振り分け先にできません",
+            ));
+        }
         let destinations = gallery::destinations(&held.grouping, &held.analysis.faces, plan)?;
         Ok(destinations
             .into_iter()
-            .map(|Destination { target, images }| {
-                let images = images
+            .filter_map(|Destination { target, images }| {
+                let images: Vec<GalleryImage> = images
                     .iter()
-                    .filter_map(|&i| ids.get(i as usize).cloned())
+                    .filter_map(|&i| held_gallery.images.get(i as usize))
+                    .filter(|image| {
+                        !matches!(&target, Target::Existing { project_id }
+                            if image.project_id.as_ref() == Some(project_id))
+                    })
+                    .cloned()
                     .collect();
-                (target, images)
+                (!images.is_empty()).then_some((target, images))
             })
             .collect())
     }
@@ -1070,16 +1141,33 @@ impl FacesService {
         run_id: &str,
         plan: &[GroupPlan],
     ) -> AppResult<AssignPreview> {
-        let (resolved, targets) = {
+        let (resolved, targets, sources) = {
             let mut s = self.lock()?;
             let held = Self::held_result(&mut s, run_id)?;
             let resolved = Self::gallery_plan(held, plan)?;
-            let targets = held.gallery.as_ref().map_or(0, |g| g.targets);
-            (resolved, targets)
+            let (targets, sources) = held
+                .gallery
+                .as_ref()
+                .map_or((0, Vec::new()), |g| (g.targets, g.sources.clone()));
+            (resolved, targets, sources)
         };
         let checks: Vec<Target> = resolved.iter().map(|(t, _)| t.clone()).collect();
         db.call(move |c| gallery::check_targets(c, &checks)).await?;
-        let moving = resolved.iter().map(|(_, ids)| ids.len()).sum();
+        let moving = resolved.iter().map(|(_, images)| images.len()).sum();
+        let moves = sources
+            .into_iter()
+            .filter_map(|source| {
+                let moving = resolved
+                    .iter()
+                    .flat_map(|(_, images)| images)
+                    .filter(|image| image.project_id == source)
+                    .count();
+                (moving > 0).then_some(SourceMoves {
+                    project_id: source,
+                    moving,
+                })
+            })
+            .collect();
         let new_projects = resolved
             .iter()
             .filter(|(t, _)| matches!(t, Target::New { .. }))
@@ -1096,6 +1184,7 @@ impl FacesService {
             existing_projects: existing.len(),
             moving,
             remaining: targets.saturating_sub(moving),
+            moves,
         })
     }
 
@@ -1130,8 +1219,9 @@ impl FacesService {
                 return Err(e);
             }
         };
-        for (project_id, ids) in &applied.moved {
-            sink.image_moved(ids, Some(project_id));
+        for (project_id, images) in &applied.moved {
+            let ids: Vec<String> = images.iter().map(|i| i.id.clone()).collect();
+            sink.image_moved(&ids, Some(project_id));
         }
         sink.project_changed();
         tracing::info!(
@@ -1173,8 +1263,13 @@ impl FacesService {
                 return Err(e);
             }
         };
-        if !restored.is_empty() {
-            sink.image_moved(&restored, None);
+        // 戻した先ごとに通知する
+        let mut by_place: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        for image in restored {
+            by_place.entry(image.project_id).or_default().push(image.id);
+        }
+        for (place, ids) in &by_place {
+            sink.image_moved(ids, place.as_deref());
         }
         sink.project_changed();
         self.finish_assign(run_id, |g| {
@@ -1567,9 +1662,10 @@ pub(super) mod tests {
         }
         let service = service(&dir, true);
         let input = service
-            .use_gallery(&db, &root, Order::Oldest)
+            .use_gallery(&db, &root, true, Vec::new(), Order::Oldest)
             .await
             .unwrap();
+        assert_eq!(input.sources, [None]);
         assert_eq!(
             (input.source, input.images, input.excluded),
             (Source::Gallery, 3, 0)
@@ -1624,6 +1720,125 @@ pub(super) mod tests {
         let moves = sink.0.lock().unwrap();
         assert_eq!(moves.len(), 2);
         assert!(moves[0].1.is_some() && moves[1] == (2, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 解析して、結果を返す。ギャラリーの対象は、選んだ後で呼ぶ。
+    fn analyze_selected(service: &Arc<FacesService>) -> ResultView {
+        let (tx, rx) = mpsc::channel();
+        service
+            .start(Kinds::FACES, Arc::new(Channel(Mutex::new(tx))))
+            .unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(30)).unwrap().outcome,
+            RunOutcome::Done
+        );
+        service.result().unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn organizes_selected_projects_and_returns_images_to_their_places() {
+        let dir = temp_dir();
+        let root = dir.join("images");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let db = gallery::tests::database();
+        db.call(|c| {
+            gallery::tests::seed(c);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        // i1(未分類)と o1(プロジェクト old)は同じ人
+        for name in ["i1", "o1"] {
+            picture(&root.join("a"), &format!("{name}.png"), 1, 3, false);
+        }
+        let service = service(&dir, true);
+        let into_old = vec![GroupPlan {
+            number: 1,
+            target: Target::Existing {
+                project_id: "old".into(),
+            },
+        }];
+
+        // 未分類と合わせて選ぶと、まとめて解析し、対象のプロジェクトへ集められる
+        let input = service
+            .use_gallery(&db, &root, true, vec!["old".into()], Order::Oldest)
+            .await
+            .unwrap();
+        assert_eq!(input.images, 4);
+        let result = analyze_selected(&service);
+        assert_eq!(result.sources, [None, Some("old".to_string())]);
+        let in_old = result
+            .images
+            .iter()
+            .filter(|i| i.project_id.as_deref() == Some("old"))
+            .count();
+        assert_eq!(in_old, 1);
+        assert_eq!(result.groups.len(), 1);
+        let run = result.run_id;
+        let preview = service.preview_assign(&db, &run, &into_old).await.unwrap();
+        // すでに old にある o1 は移さない。i2・i3 はファイルが無く、元の場所に残る
+        assert_eq!(
+            (preview.moving, preview.existing_projects, preview.remaining),
+            (1, 1, 3)
+        );
+        assert_eq!(
+            preview.moves,
+            [SourceMoves {
+                project_id: None,
+                moving: 1
+            }]
+        );
+
+        let to_new = vec![GroupPlan {
+            number: 1,
+            target: Target::New { name: "A".into() },
+        }];
+        let sink = Moves::default();
+        let view = service.assign(&db, &sink, &run, &to_new).await.unwrap();
+        assert_eq!(view.assigned.as_ref().map(|a| a.moved), Some(2));
+        let (outcome, _) = service.undo_assign(&db, &sink, &run).await.unwrap();
+        assert_eq!((outcome.restored, outcome.orphaned), (2, 0));
+        // 戻した先ごと(未分類と old)に通知する
+        assert_eq!(
+            sink.0.lock().unwrap()[1..],
+            [(1, None), (1, Some("old".to_string()))]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_only_target_project_cannot_be_a_destination() {
+        let dir = temp_dir();
+        let root = dir.join("images");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let db = gallery::tests::database();
+        db.call(|c| {
+            gallery::tests::seed(c);
+            c.execute("UPDATE images SET project_id = 'old'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        for name in ["i1", "i2"] {
+            picture(&root.join("a"), &format!("{name}.png"), 1, 3, false);
+        }
+        let service = service(&dir, true);
+        let input = service
+            .use_gallery(&db, &root, false, vec!["old".into()], Order::Oldest)
+            .await
+            .unwrap();
+        assert_eq!(input.sources, [Some("old".to_string())]);
+        let run = analyze_selected(&service).run_id;
+        let plan = vec![GroupPlan {
+            number: 1,
+            target: Target::Existing {
+                project_id: "old".into(),
+            },
+        }];
+        assert!(service.preview_assign(&db, &run, &plan).await.is_err());
+        let sink = Moves::default();
+        assert!(service.assign(&db, &sink, &run, &plan).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

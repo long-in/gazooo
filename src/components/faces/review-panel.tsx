@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { effectiveTargets, hasChoices } from "@/lib/faces/assign";
+import { assignableProjects, groupPlaces, imageDestinations } from "@/lib/faces/gallery";
 import {
   type OpenTarget,
   facesOf,
@@ -32,6 +33,7 @@ import { useProjectStore } from "@/stores/project-store";
 
 import { AssignPanel, TargetRow } from "./assign-panel";
 import { FaceThumb } from "./face-thumb";
+import { usePlaceList } from "./place-names";
 import { PreviewDialog } from "./preview-dialog";
 
 /** 一覧のカードに並べる顔の数。 */
@@ -56,12 +58,16 @@ export function ReviewPanel({ result }: { result: FacesResult }) {
   const choices = useFacesStore((s) => s.choices);
   const minImages = useFacesStore((s) => s.minImages);
   const projects = useProjectStore((s) => s.projects);
+  const placeList = usePlaceList();
   const gallery = result.source === "gallery";
   // 振り分けた後は、元に戻すまで修正できない
   const locked = result.assigned !== null;
   const targets = gallery
     ? effectiveTargets({ groups: result.groups, faces: result.faces, choices, minImages, projects, language })
     : null;
+  const destinations = targets ? imageDestinations(result.groups, result.faces, targets) : null;
+  // 対象が 2 か所以上なら、グループの画像が今どこにあるかを示す(docs/53 §18.2)
+  const showPlaces = destinations !== null && result.sources.length > 1;
 
   const maxNumber = maxGroupNumber(result.groups);
   const label = (g: FaceGroup) => groupLabel(g, language, maxNumber);
@@ -227,12 +233,27 @@ export function ReviewPanel({ result }: { result: FacesResult }) {
                     </span>
                   )}
                 </button>
+                {showPlaces && !locked && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("faces.group.places").replace(
+                      "{list}",
+                      placeList(
+                        groupPlaces(
+                          group,
+                          result,
+                          destinations,
+                          (targets?.get(group.number)?.kind ?? "none") !== "none",
+                        ),
+                      ),
+                    )}
+                  </p>
+                )}
                 {targets && !locked && (
                   <TargetRow
                     number={group.number}
                     label={label(group)}
                     target={targets.get(group.number) ?? { kind: "none" }}
-                    projects={projects}
+                    projects={assignableProjects(projects, result.sources)}
                   />
                 )}
               </li>

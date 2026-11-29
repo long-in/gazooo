@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { DEFAULT_MIN_IMAGES, type TargetChoice } from "@/lib/faces/assign";
+import { DEFAULT_SELECTION, type GallerySelection } from "@/lib/faces/gallery";
 import { effectiveKinds } from "@/lib/faces/review";
 import { type Keeps, groupAfterChange, keepsAfterChange } from "@/lib/faces/similar";
 import { onFacesCleanup, onFacesFinished, onFacesModel, onFacesProgress } from "@/lib/tauri/events";
@@ -59,6 +60,9 @@ interface FacesState {
   /** イベントの購読を始めて(1 回だけ)、現在の状態を読む。 */
   /** 画面で選んでいる対象。 */
   source: FacesSource;
+  /** ギャラリーで解析する範囲。アプリを終了するまで保つ(docs/53 §18.1)。 */
+  gallery: GallerySelection;
+  setGallery: (selection: GallerySelection) => void;
   /** グループごとの、指定した振り分け先(docs/53 §15.3)。 */
   choices: Record<number, TargetChoice>;
   /** この枚数以上のグループは、初期値で新しいプロジェクトにする。 */
@@ -98,7 +102,7 @@ interface FacesState {
   setSource: (source: FacesSource) => void;
   setChoice: (number: number, choice: TargetChoice) => void;
   setMinImages: (value: number) => void;
-  analyzeGallery: (order: FacesGalleryOrder) => Promise<void>;
+  analyzeGallery: (order: FacesGalleryOrder, selection: GallerySelection) => Promise<void>;
   assign: (plan: FaceGroupPlan[]) => Promise<void>;
   undoAssign: () => Promise<void>;
   init: () => Promise<void>;
@@ -221,6 +225,8 @@ export const useFacesStore = create<FacesState>((set, get) => {
       set({ keeps: {}, activeGroup: null });
     },
     source: "folder",
+    gallery: DEFAULT_SELECTION,
+    setGallery: (gallery) => set({ gallery }),
     choices: {},
     minImages: DEFAULT_MIN_IMAGES,
     undone: null,
@@ -229,8 +235,8 @@ export const useFacesStore = create<FacesState>((set, get) => {
     setMinImages: (value) =>
       set({ minImages: Number.isFinite(value) ? Math.min(10000, Math.max(2, Math.round(value))) : DEFAULT_MIN_IMAGES }),
 
-    analyzeGallery: async (order) => {
-      await facesUseGallery(order);
+    analyzeGallery: async (order, selection) => {
+      await facesUseGallery(order, selection.unassigned, selection.projectIds);
       await get().analyze();
     },
     assign: async (plan) => {

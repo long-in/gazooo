@@ -17,6 +17,8 @@ export interface FacesInput {
   tooMany: boolean;
   /** ギャラリーで、上限を超えて対象外になる枚数。 */
   excluded: number;
+  /** ギャラリーで、対象に選んだ場所(null = 未分類)。フォルダでは空。 */
+  sources: (string | null)[];
 }
 
 export interface FacesProgress {
@@ -82,6 +84,8 @@ export interface FaceImage {
   removed: boolean;
   /** 鮮明さ(ぼけの少なさの目安。画質の総合的な判定ではない)。類似画像を調べていなければ null。 */
   sharpness: number | null;
+  /** ギャラリーの画像の、解析した時点の所属。未分類とフォルダの画像は null。 */
+  projectId: string | null;
 }
 
 /** 調べる内容(docs/57 §3.0)。どちらかは true にする。 */
@@ -114,8 +118,10 @@ export interface FacesAssignPreview {
   newProjects: number;
   existingProjects: number;
   moving: number;
-  /** 解析した画像のうち、未分類に残る枚数。 */
+  /** 解析した画像のうち、元の場所に残る枚数。 */
   remaining: number;
+  /** `moving` の、元の場所ごとの内訳(0 枚の場所は含めない)。 */
+  moves: { projectId: string | null; moving: number }[];
 }
 
 export interface FacesAssignOutcome {
@@ -127,7 +133,10 @@ export interface FacesAssignOutcome {
 }
 
 export interface FacesUndoOutcome {
+  /** 元の場所(元のプロジェクトが無ければ未分類)へ戻した枚数。 */
   restored: number;
+  /** `restored` のうち、元のプロジェクトが無く、未分類へ戻した枚数。 */
+  orphaned: number;
   deletedProjects: number;
   keptProjects: number;
 }
@@ -135,6 +144,8 @@ export interface FacesUndoOutcome {
 export interface FacesResult {
   runId: string;
   source: FacesSource;
+  /** ギャラリーで、対象に選んだ場所(null = 未分類)。フォルダでは空。 */
+  sources: (string | null)[];
   /** 振り分け済みなら、その結果。取り消すまで修正と再実行はできない。 */
   assigned: FacesAssignOutcome | null;
   inputDir: string;
@@ -228,8 +239,9 @@ export const facesThumbnail = (runId: string, faceId: number) =>
 export const facesImagePreview = (runId: string, imageId: number, full = false) =>
   invoke<ArrayBuffer>("faces_image_preview", { runId, imageId, full });
 
-/** ギャラリーの未分類の画像を、解析の対象にする(対象は Rust 側が DB から選ぶ)。 */
-export const facesUseGallery = (order: FacesGalleryOrder) => invoke<FacesInput>("faces_use_gallery", { order });
+/** ギャラリーの、指定した範囲の画像を解析の対象にする(画像は Rust 側が DB から選ぶ)。 */
+export const facesUseGallery = (order: FacesGalleryOrder, unassigned: boolean, projectIds: string[]) =>
+  invoke<FacesInput>("faces_use_gallery", { order, unassigned, projectIds });
 
 export const facesPreviewAssign = (runId: string, plan: FaceGroupPlan[]) =>
   invoke<FacesAssignPreview>("faces_preview_assign", { runId, plan });
