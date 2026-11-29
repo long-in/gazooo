@@ -65,10 +65,10 @@ describe("グループの表示", () => {
   it("顔がない画像を数える", () => {
     expect(
       noFaceImages([
-        { id: 0, name: "a", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: false },
-        { id: 1, name: "b", width: 1, height: 1, faceIds: [0], bytes: 1, modifiedAt: null, removed: false },
+        { id: 0, name: "a", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: false, sharpness: null },
+        { id: 1, name: "b", width: 1, height: 1, faceIds: [0], bytes: 1, modifiedAt: null, removed: false, sharpness: null },
         // 整理した画像は数えない
-        { id: 2, name: "c", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: true },
+        { id: 2, name: "c", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: true, sharpness: null },
       ]),
     ).toBe(1);
   });

@@ -1,21 +1,21 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight, Minus, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { Check, ChevronLeft, ChevronRight, Expand, Minus, Plus } from "lucide-react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import type { Recommendation } from "@/lib/faces/recommend";
 import {
   type DifferingField,
-  type Mark,
-  type Marks,
+  type Keeps,
   type Size,
   type View,
   FIT_VIEW,
   actualSizeZoom,
-  canDelete,
   differingFields,
   formatLabel,
+  groupStatus,
   hasIdenticalCopy,
   zoomView,
 } from "@/lib/faces/similar";
@@ -34,51 +34,47 @@ export interface ViewState {
 
 export const FIT_STATE: ViewState = { mode: "fit", view: FIT_VIEW };
 
-interface Choices {
+interface Selection {
   group: SimilarGroup;
-  marks: Marks;
-  onToggle: (imageId: number, mark: Mark) => void;
-  onKeepOnly: (imageId: number) => void;
+  keeps: Keeps;
+  onToggle: (imageId: number) => void;
 }
 
-/** 1 枚分の「残す・削除」。色だけに頼らず、印と文字でも区別する。 */
-export function MarkButtons({ group, marks, imageId, onToggle, onKeepOnly }: Choices & { imageId: number }) {
+/** 画像の状態。組の中で 1 枚でも選ぶと、選んでいない画像は削除される。 */
+function stateOf(group: SimilarGroup, keeps: Keeps, imageId: number): "keep" | "delete" | "none" {
+  if (keeps[imageId]) return "keep";
+  return groupStatus(group, keeps) === "none" ? "none" : "delete";
+}
+
+/** 「残す」の切り替え。`number` は、キーで切り替えるときの番号。 */
+export function KeepButton({ group, keeps, onToggle, imageId }: Selection & { imageId: number }) {
   const t = useT();
-  const mark = marks[imageId];
-  const blocked = mark !== "delete" && !canDelete(group, marks, imageId);
+  const kept = keeps[imageId] === true;
+  const number = group.imageIds.indexOf(imageId) + 1;
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex gap-1">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-pressed={mark === "keep"}
-          className={cn("flex-1", mark === "keep" && "border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-600/90 hover:text-white")}
-          onClick={() => onToggle(imageId, "keep")}
-        >
-          {mark === "keep" && <Check />}
-          {t("similar.keep")}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-pressed={mark === "delete"}
-          disabled={blocked}
-          title={blocked ? t("similar.delete.blocked") : undefined}
-          className={cn("flex-1", mark === "delete" && "border-red-500 bg-red-600 text-white hover:bg-red-600/90 hover:text-white")}
-          onClick={() => onToggle(imageId, "delete")}
-        >
-          {mark === "delete" && <Trash2 />}
-          {t("similar.delete")}
-        </Button>
-      </div>
-      <Button type="button" size="sm" variant="ghost" onClick={() => onKeepOnly(imageId)}>
-        {t("similar.keepOnly")}
-      </Button>
-      {blocked && <p className="text-xs text-muted-foreground">{t("similar.delete.blocked")}</p>}
-    </div>
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      aria-pressed={kept}
+      className={cn("w-full", kept && "border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-600/90 hover:text-white")}
+      onClick={() => onToggle(imageId)}
+    >
+      {kept && <Check />}
+      {t("similar.keep")}
+      {number <= 9 && <kbd className="ml-1 text-xs opacity-70">{number}</kbd>}
+    </Button>
+  );
+}
+
+/** 色だけに頼らず、文字でも状態を示す。 */
+function StateLabel({ state }: { state: "keep" | "delete" | "none" }) {
+  const t = useT();
+  if (state === "none") return null;
+  return (
+    <span className={cn("rounded px-1.5 font-semibold text-white", state === "keep" ? "bg-emerald-600" : "bg-red-600")}>
+      {t(state === "keep" ? "similar.state.keep" : "similar.state.delete")}
+    </span>
   );
 }
 
@@ -150,19 +146,24 @@ function ViewControls({
   );
 }
 
-/** 組の画像を横に並べて見比べる(docs/57 §4.2)。 */
+/** 組の画像を横に並べて見比べ、残す画像を選ぶ(docs/57 §4.2・§13.3)。 */
 export function SimilarCompare({
   result,
   title,
+  recommendation,
+  actions,
   active,
   onActive,
   state,
   onState,
   onOpen,
-  ...choices
-}: Choices & {
+  ...selection
+}: Selection & {
   result: FacesResult;
   title: string;
+  recommendation: Recommendation | null;
+  /** 画像の上に置く、実行のボタン(スクロールせずに押せるようにする)。 */
+  actions: ReactNode;
   /** キー操作の対象の画像。 */
   active: number;
   onActive: (imageId: number) => void;
@@ -171,7 +172,7 @@ export function SimilarCompare({
   onOpen: (imageId: number) => void;
 }) {
   const t = useT();
-  const { group, marks } = choices;
+  const { group, keeps, onToggle } = selection;
   const images = group.imageIds.map((id) => result.images[id]);
   const differing = differingFields(images);
   const paneSize = useRef<Size>({ width: 0, height: 0 });
@@ -199,10 +200,14 @@ export function SimilarCompare({
         <h2 className="font-medium">{title}</h2>
         <ViewControls state={state} onChange={onState} onActual={showActual} />
       </div>
-      {state.mode === "actual" && <p className="text-xs text-muted-foreground">{t("similar.view.hint")}</p>}
+      {actions}
+      <p className="text-xs text-muted-foreground">
+        {t(state.mode === "actual" ? "similar.view.hint" : "similar.select.hint")}
+      </p>
       <ul className="flex gap-2 overflow-x-auto pb-2">
         {images.map((image) => {
-          const mark = marks[image.id];
+          const status = stateOf(group, keeps, image.id);
+          const recommended = recommendation?.id === image.id ? recommendation : null;
           return (
             <li
               key={image.id}
@@ -215,34 +220,48 @@ export function SimilarCompare({
               onFocusCapture={() => onActive(image.id)}
               className={cn(
                 "flex w-0 min-w-52 flex-1 flex-col gap-1.5 rounded-lg border-2 p-1.5",
-                mark === "keep" && "border-emerald-500",
-                mark === "delete" && "border-red-500",
+                status === "keep" && "border-emerald-500",
+                status === "delete" && "border-red-500",
                 active === image.id && "ring-2 ring-primary ring-offset-1 ring-offset-background",
               )}
             >
-              <SimilarPane
-                runId={result.runId}
-                image={image}
-                zoomable={state.mode === "actual"}
-                view={state.view}
-                onView={onView}
-                onSize={onSize}
-                onOpen={() => onOpen(image.id)}
-                openLabel={t("similar.open").replace("{name}", image.name)}
-                className={cn("h-[min(36vh,26rem)] min-h-36", mark === "delete" && "opacity-60")}
-              />
+              <div className="relative">
+                <SimilarPane
+                  runId={result.runId}
+                  image={image}
+                  zoomable={state.mode === "actual"}
+                  view={state.view}
+                  onView={onView}
+                  onSize={onSize}
+                  onClick={() => onToggle(image.id)}
+                  className={cn("h-[min(34vh,26rem)] min-h-36", status === "delete" && "opacity-50")}
+                />
+                <span className="pointer-events-none absolute left-1 top-1 text-xs">
+                  <StateLabel state={status} />
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon-sm"
+                  className="absolute right-1 top-1"
+                  aria-label={t("similar.open").replace("{name}", image.name)}
+                  onClick={() => onOpen(image.id)}
+                >
+                  <Expand />
+                </Button>
+              </div>
+              {/* 狭い画面でもスクロールせずに選べるよう、画像のすぐ下に置く */}
+              <KeepButton {...selection} imageId={image.id} />
               <div className="flex min-h-5 flex-wrap items-center gap-1 text-xs">
-                {group.keepId === image.id && (
+                {recommended && (
                   <span className="rounded bg-primary/20 px-1.5" title={t("similar.recommended.hint")}>
-                    {t("similar.recommended")}
+                    {t("similar.recommended").replace("{reason}", t(`similar.criterion.${recommended.reason}`))}
                   </span>
                 )}
                 {hasIdenticalCopy(group, image.id) && (
                   <span className="rounded bg-muted px-1.5">{t("similar.identical")}</span>
                 )}
               </div>
-              {/* 狭い画面でもスクロールせずに指定できるよう、画像のすぐ下に置く */}
-              <MarkButtons {...choices} imageId={image.id} />
               <Details image={image} differing={differing} />
             </li>
           );
@@ -261,8 +280,8 @@ export function SimilarLargeDialog({
   onState,
   onMove,
   onClose,
-  ...choices
-}: Choices & {
+  ...selection
+}: Selection & {
   result: FacesResult;
   /** 表示する画像。null なら閉じる。 */
   imageId: number | null;
@@ -281,10 +300,10 @@ export function SimilarLargeDialog({
     (update: (view: View) => View) => onState((s) => ({ mode: s.mode, view: update(s.view) })),
     [onState],
   );
-  const position = image ? choices.group.imageIds.indexOf(image.id) + 1 : 0;
-  const mark = image ? choices.marks[image.id] : undefined;
+  const position = image ? selection.group.imageIds.indexOf(image.id) + 1 : 0;
+  const status = image ? stateOf(selection.group, selection.keeps, image.id) : "none";
   const showActual = () => {
-    const images = choices.group.imageIds.map((id) => result.images[id]);
+    const images = selection.group.imageIds.map((id) => result.images[id]);
     const zoom = actualSizeZoom(images, size.current, window.devicePixelRatio);
     onState({ mode: "actual", view: { zoom, x: 0.5, y: 0.5 } });
   };
@@ -293,7 +312,7 @@ export function SimilarLargeDialog({
     <Dialog open={image !== undefined} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex h-[94vh] flex-col sm:max-w-[96vw]">
         <DialogTitle className="truncate pr-8" title={image?.name}>
-          {position} / {choices.group.imageIds.length} {image?.name}
+          {position} / {selection.group.imageIds.length} {image?.name}
         </DialogTitle>
         <DialogDescription>{t("similar.large.hint")}</DialogDescription>
         {image && (
@@ -306,10 +325,9 @@ export function SimilarLargeDialog({
               view={state.view}
               onView={onView}
               onSize={onSize}
-              openLabel=""
-              className={cn("min-h-0 flex-1 border-4 border-transparent", mark === "keep" && "border-emerald-500", mark === "delete" && "border-red-500")}
+              className={cn("min-h-0 flex-1 border-4 border-transparent", status === "keep" && "border-emerald-500", status === "delete" && "border-red-500")}
             />
-            <div className="flex flex-wrap items-start gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Button type="button" variant="outline" size="icon-sm" aria-label={t("similar.image.previous")} onClick={() => onMove(-1)}>
                 <ChevronLeft />
               </Button>
@@ -317,8 +335,11 @@ export function SimilarLargeDialog({
                 <ChevronRight />
               </Button>
               <ViewControls state={state} onChange={onState} onActual={showActual} />
+              <span className="text-xs">
+                <StateLabel state={status} />
+              </span>
               <div className="ml-auto w-56">
-                <MarkButtons {...choices} imageId={image.id} />
+                <KeepButton {...selection} imageId={image.id} />
               </div>
             </div>
           </>

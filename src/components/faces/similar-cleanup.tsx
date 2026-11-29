@@ -1,69 +1,33 @@
 "use client";
 
-import { Undo2 } from "lucide-react";
+import { Square } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { isInside } from "@/lib/faces/similar";
 import { useT } from "@/lib/i18n/use-t";
-import { formatBytes } from "@/lib/models/catalog";
-import type { FacesResult } from "@/lib/tauri/faces";
 import { useFacesStore } from "@/stores/faces-store";
 
 /**
- * 整理の実行(docs/57 §5): 最後の確認、進み具合、結果の表示、移動の取り消し。
- * ファイルを変えるのは、確認で実行を選んだときと、[元に戻す] を押したときだけ。
+ * 整理の進み具合と中止、変えなかった画像の表示(docs/57 §13.4・§13.7)。
+ * 全て成功した場合は、ここには何も出さない(通知だけにして、比較欄の位置を動かさない)。
  */
-export function SimilarCleanup({
-  result,
-  pending,
-  onClosePending,
-  onError,
-}: {
-  result: FacesResult;
-  /** 確認中の操作。`dir` があれば移動、null ならゴミ箱。 */
-  pending: { ids: number[]; dir: string | null } | null;
-  onClosePending: () => void;
-  onError: (e: unknown) => void;
-}) {
+export function SimilarCleanup({ onError }: { onError: (e: unknown) => void }) {
   const t = useT();
   const cleaning = useFacesStore((s) => s.cleaning);
   const cleaned = useFacesStore((s) => s.cleaned);
-  const { cleanup, undoMove } = useFacesStore.getState();
-
-  const count = pending?.ids.length ?? 0;
-  const size = formatBytes(pending?.ids.reduce((sum, id) => sum + (result.images[id]?.bytes ?? 0), 0) ?? 0);
-  const dir = pending?.dir ?? null;
-  const describe = () =>
-    dir === null
-      ? t("similar.trash.description").replace("{size}", size)
-      : [
-          t("similar.move.description").replace("{size}", size).replace("{dir}", () => dir),
-          ...(isInside(dir, result.inputDir) ? [t("similar.move.inside")] : []),
-        ].join(" ");
   const percent = cleaning && cleaning.total > 0 ? (cleaning.done / cleaning.total) * 100 : 0;
+  const incomplete = cleaned !== null && (cleaned.skipped.length > 0 || cleaned.cancelled > 0);
 
   return (
     <>
-      {(cleaned || result.undoableMoves > 0) && (
+      {incomplete && (
         <div className="flex flex-col gap-2 rounded-xl border p-3 text-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            {cleaned && (
-              <p role="status">{t(`similar.done.${cleaned.kind}`).replace("{n}", String(cleaned.done))}</p>
-            )}
-            {result.undoableMoves > 0 && (
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted-foreground">{t("similar.undo.note")}</span>
-                <Button type="button" variant="outline" size="sm" disabled={cleaning !== null} onClick={() => void undoMove().catch(onError)}>
-                  <Undo2 />
-                  {t("similar.undo").replace("{n}", String(result.undoableMoves))}
-                </Button>
-              </div>
-            )}
-          </div>
-          {cleaned && cleaned.skipped.length > 0 && (
-            <details open className="text-sm">
+          <p role="status">{t(`similar.done.${cleaned.kind}`).replace("{n}", String(cleaned.done))}</p>
+          {cleaned.cancelled > 0 && (
+            <p>{t("similar.cancelled").replace("{n}", String(cleaned.cancelled))}</p>
+          )}
+          {cleaned.skipped.length > 0 && (
+            <details open>
               <summary role="alert" className="cursor-pointer text-destructive">
                 {t("similar.skipped").replace("{n}", String(cleaned.skipped.length))}
               </summary>
@@ -81,19 +45,6 @@ export function SimilarCleanup({
           )}
         </div>
       )}
-
-      <ConfirmDialog
-        open={pending !== null}
-        title={t(dir === null ? "similar.trash.title" : "similar.move.title").replace("{count}", String(count))}
-        description={describe()}
-        confirmLabel={t(dir === null ? "similar.confirm.trash" : "similar.move.ok")}
-        cancelLabel={t("faces.dialog.cancel")}
-        destructive={dir === null}
-        onOpenChange={(open) => !open && onClosePending()}
-        onConfirm={() => {
-          if (pending) void cleanup(pending.dir === null ? "trash" : "move", pending.ids).catch(onError);
-        }}
-      />
 
       {/* 終わるまで閉じられない。ほかの操作が重ならないようにする */}
       <Dialog open={cleaning !== null}>
@@ -114,6 +65,18 @@ export function SimilarCleanup({
           >
             <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
           </div>
+          {cleaning && cleaning.kind !== "undo" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="justify-self-end"
+              disabled={cleaning.cancelling}
+              onClick={() => void useFacesStore.getState().cancelCleanup().catch(onError)}
+            >
+              <Square />
+              {t(cleaning.cancelling ? "similar.cancelling" : "faces.cancel")}
+            </Button>
+          )}
         </DialogContent>
       </Dialog>
     </>

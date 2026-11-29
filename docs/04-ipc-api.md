@@ -397,6 +397,7 @@ type SettingsPatch = Partial<Settings>;
 | `faces_pick_cleanup_dir` | `{ runId }` | `string \| null`(類似画像の移動先。ダイアログは Rust 側。対象フォルダそのものは `VALIDATION`) |
 | `faces_cleanup_trash` | `{ runId; imageIds }` | `FacesCleanupOutcome`(OS のゴミ箱へ移す) |
 | `faces_cleanup_move` | `{ runId; imageIds }` | `FacesCleanupOutcome`(直前に選んだフォルダの直下へ移動する。上書きしない) |
+| `faces_cleanup_cancel` | `{ runId }` | –(実行中のゴミ箱への移動・移動を中止する。処理中の 1 ファイルは最後まで行う。取り消しは中止できない) |
 | `faces_cleanup_undo` | `{ runId }` | `FacesCleanupOutcome`(直前の移動を元に戻す。`done` は戻せた枚数) |
 | `faces_use_gallery` | `{ order: "newest" \| "oldest" }` | `FacesInput`(ログイン中のユーザーの未分類の画像を、最大 1 万枚、解析の対象にする) |
 | `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining }` |
@@ -430,6 +431,7 @@ type FacesModelProgress = {
 };
 type FacesCleanupOutcome = {
   done: number;
+  cancelled: number;                            // 中止して、処理しなかった枚数
   skipped: { name: string; reason: string }[];  // 変えなかった画像と理由
   result: FacesResult;
 };
@@ -444,9 +446,9 @@ type FacesResult = {
   undoableMoves: number;                            // faces_cleanup_undo で戻せる、直前の移動の枚数
   similar: {                                        // 類似画像を調べていなければ null
     level: "near" | "similar";                      // 解析の直後は "near"
-    groups: { imageIds: number[]; keepId: number; identical: number[][] }[];  // 2 枚以上の組。枚数の多い順。keepId は残すおすすめ(画質の判定ではない)。identical は中身が同じファイルの集まり
+    groups: { imageIds: number[]; identical: number[][] }[];  // 2 枚以上の組。枚数の多い順。identical は中身が同じファイルの集まり。残すおすすめはフロントが基準に従って決める(57 §13.8)
   } | null;
-  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean }[];  // name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒
+  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean; sharpness: number | null }[];  // name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒。sharpness は鮮明さ(ぼけの少なさの目安。類似画像を調べていなければ null)
   faces: { id: number; imageId: number; bbox: [number, number, number, number] }[];  // 元の画像の px(左・上・右・下)
   failed: { name: string; error: string }[];
 };

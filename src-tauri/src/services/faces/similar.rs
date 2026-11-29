@@ -2,12 +2,10 @@
 //!
 //! 結果はメモリ内だけで持ち、保存しない(§7)。
 
-use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::SystemTime;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbImage, imageops};
@@ -18,6 +16,8 @@ use sha2::{Digest, Sha256};
 const SIDE: usize = 32;
 /// DCT の低い周波数のうち、使う一辺。
 const LOW: usize = 8;
+/// 鮮明さを調べるときに、そろえる長辺(§13.8)。512 では軽いぼけを見分けられなかった(§14)。
+const SHARPNESS_SIDE: u32 = 1024;
 /// 比較の画面の一覧に出す、縮小画像の長辺。
 const THUMB_SIDE: u32 = 256;
 const THUMB_QUALITY: u8 = 80;
@@ -56,6 +56,8 @@ pub struct Features {
     small: Vec<u8>,
     /// 一覧に出す縮小画像(JPEG)。
     pub thumbnail: Vec<u8>,
+    /// 鮮明さ(ぼけの少なさの目安)。**画質の総合的な判定ではない。**
+    pub sharpness: f32,
 }
 
 impl Features {
@@ -118,6 +120,41 @@ fn perceptual_hash(small: &[u8]) -> u64 {
     })
 }
 
+/// 長辺をそろえた白黒の画像で、隣り合う画素の明るさの変化(ラプラシアン)の分散を求める。
+/// ぼけた画像ほど小さい。ノイズや輪郭の強調が多い画像も大きくなる(§14)。
+fn sharpness(image: &RgbImage) -> f32 {
+    let long = image.width().max(image.height()).max(1);
+    let scale = f64::from(SHARPNESS_SIDE) / f64::from(long);
+    let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(3);
+    let (width, height) = (side(image.width()), side(image.height()));
+    let gray = imageops::grayscale(image);
+    let resized = if long > SHARPNESS_SIDE {
+        imageops::thumbnail(&gray, width, height)
+    } else {
+        // 小さい画像は引き伸ばす(引き伸ばした分は、鮮明でないとみなす)
+        imageops::resize(&gray, width, height, imageops::FilterType::Triangle)
+    };
+    let (width, height) = (resized.width() as usize, resized.height() as usize);
+    let pixels = resized.as_raw();
+    let (mut sum, mut squares, mut count) = (0f64, 0f64, 0f64);
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = y * width + x;
+            let value = f64::from(
+                i32::from(pixels[i - 1])
+                    + i32::from(pixels[i + 1])
+                    + i32::from(pixels[i - width])
+                    + i32::from(pixels[i + width])
+                    - 4 * i32::from(pixels[i]),
+            );
+            sum += value;
+            squares += value * value;
+            count += 1.0;
+        }
+    }
+    (squares / count - (sum / count).powi(2)).max(0.0) as f32
+}
+
 /// ファイル(`path`)と、向きを反映して読み込んだ画像から、比べるための値を作る。
 pub fn features(path: &Path, image: &RgbImage) -> Result<Features, String> {
     let small = imageops::thumbnail(image, SIDE as u32, SIDE as u32).into_raw();
@@ -138,6 +175,7 @@ pub fn features(path: &Path, image: &RgbImage) -> Result<Features, String> {
         hash: perceptual_hash(&small),
         small,
         thumbnail: jpeg,
+        sharpness: sharpness(image),
     })
 }
 
@@ -155,11 +193,8 @@ fn pixel_difference(a: &[u8], b: &[u8]) -> Option<f32> {
 #[derive(Debug, Clone, Copy)]
 pub struct Item<'a> {
     pub image_id: u32,
-    pub name: &'a str,
     pub width: u32,
     pub height: u32,
-    pub bytes: u64,
-    pub modified: Option<SystemTime>,
     pub features: &'a Features,
 }
 
@@ -188,29 +223,11 @@ fn distance(a: &Item, b: &Item, level: Level) -> Option<(u8, u32, f32)> {
 pub struct Group {
     /// 画像の番号の順。
     pub image_ids: Vec<u32>,
-    /// 残すおすすめ。**画質を判定したものではない**(§4.1)。
-    pub keep_id: u32,
     /// 中身が全く同じファイルの集まり(2 枚以上のものだけ)。
     pub identical: Vec<Vec<u32>>,
 }
 
-/// 画素数が多い → ファイルが大きい → 更新日時が古い → 相対パスの順(§4.1)。小さいほうがおすすめ。
-fn preference(a: &Item, b: &Item) -> Ordering {
-    let pixels = |i: &Item| u64::from(i.width) * u64::from(i.height);
-    // 日時が分からないファイルは後にする
-    let modified = |i: &Item| (i.modified.is_none(), i.modified);
-    pixels(b)
-        .cmp(&pixels(a))
-        .then(b.bytes.cmp(&a.bytes))
-        .then_with(|| modified(a).cmp(&modified(b)))
-        .then_with(|| a.name.cmp(b.name))
-}
-
-fn describe(items: &[Item], members: &[usize]) -> Option<Group> {
-    let keep = members
-        .iter()
-        .map(|&i| &items[i])
-        .min_by(|a, b| preference(a, b))?;
+fn describe(items: &[Item], members: &[usize]) -> Group {
     let mut identical: Vec<([u8; 32], Vec<u32>)> = Vec::new();
     for &i in members {
         let sha = items[i].features.sha256;
@@ -219,15 +236,14 @@ fn describe(items: &[Item], members: &[usize]) -> Option<Group> {
             None => identical.push((sha, vec![items[i].image_id])),
         }
     }
-    Some(Group {
+    Group {
         image_ids: members.iter().map(|&i| items[i].image_id).collect(),
-        keep_id: keep.image_id,
         identical: identical
             .into_iter()
             .map(|(_, ids)| ids)
             .filter(|ids| ids.len() > 1)
             .collect(),
-    })
+    }
 }
 
 /// 整理して無くなった画像を除いた組にする。1 枚以下の組は消し、並び順は変えない。
@@ -250,11 +266,7 @@ pub fn without(groups: &[Group], items: &[Item], removed: &BTreeSet<u32>) -> Vec
                 .filter(|id| !removed.contains(id))
                 .filter_map(|id| position.get(id).copied())
                 .collect();
-            if members.len() > 1 {
-                describe(items, &members)
-            } else {
-                None
-            }
+            (members.len() > 1).then(|| describe(items, &members))
         })
         .collect()
 }
@@ -312,7 +324,7 @@ pub fn group(items: &[Item], level: Level, cancel: &AtomicBool) -> Option<Vec<Gr
     let mut groups: Vec<Group> = members
         .into_iter()
         .filter(|m| m.len() > 1)
-        .filter_map(|mut m| {
+        .map(|mut m| {
             m.sort_unstable();
             describe(items, &m)
         })
@@ -329,7 +341,6 @@ pub fn group(items: &[Item], level: Level, cancel: &AtomicBool) -> Option<Vec<Gr
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::Duration;
 
     use super::*;
     use crate::services::faces::analyze::tests::temp_dir;
@@ -357,11 +368,8 @@ mod tests {
     fn item<'a>(id: u32, width: u32, height: u32, features: &'a Features) -> Item<'a> {
         Item {
             image_id: id,
-            name: "x",
             width,
             height,
-            bytes: 100,
-            modified: None,
             features,
         }
     }
@@ -439,6 +447,7 @@ mod tests {
             hash,
             small: vec![100; SIDE * SIDE * 3],
             thumbnail: Vec::new(),
+            sharpness: 0.0,
         }
     }
 
@@ -466,31 +475,28 @@ mod tests {
     }
 
     #[test]
-    fn recommends_by_pixels_size_age_then_name_and_marks_identical_files() {
+    fn marks_identical_files() {
         let features = [synthetic(5, 0), synthetic(5, 0), synthetic(6, 0)];
-        let old = SystemTime::UNIX_EPOCH;
-        let new = old + Duration::from_secs(60);
-        let base = |i: u32| Item {
-            modified: Some(new),
-            name: ["a", "b", "c"][i as usize],
-            ..item(i, 10, 10, &features[i as usize])
-        };
-        let keep = |items: &[Item]| group(items, Level::Near, &AtomicBool::new(false)).unwrap();
-
-        let mut items = [base(0), base(1), base(2)];
-        let found = keep(&items);
-        assert_eq!(found[0].keep_id, 0);
+        let items: Vec<Item> = (0..)
+            .zip(&features)
+            .map(|(i, f)| item(i, 10, 10, f))
+            .collect();
+        let found = group(&items, Level::Near, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found[0].image_ids, [0, 1, 2]);
         assert_eq!(found[0].identical, [vec![0, 1]]);
-        items[2].modified = Some(old);
-        assert_eq!(keep(&items)[0].keep_id, 2);
-        items[1].bytes = 200;
-        assert_eq!(keep(&items)[0].keep_id, 1);
-        // 画素数が、ほかのどの条件よりも優先される(縦横比の差は 3% 以内)
-        for item in &mut items {
-            (item.width, item.height) = (1000, 1000);
-        }
-        items[0].height = 1010;
-        assert_eq!(keep(&items)[0].keep_id, 0);
+    }
+
+    #[test]
+    fn sharpness_is_lower_for_blurred_and_enlarged_pictures() {
+        let original = scene(3, 1600, 1200);
+        let sharp = sharpness(&original);
+        assert!(sharpness(&imageops::blur(&original, 3.0)) < sharp * 0.9);
+        let small = imageops::thumbnail(&original, 200, 150);
+        assert!(sharpness(&small) < sharp * 0.9);
+        // 単色と、極端に小さい・細長い画像でも失敗しない
+        assert_eq!(sharpness(&RgbImage::new(64, 64)), 0.0);
+        assert!(sharpness(&RgbImage::new(1, 1)).is_finite());
+        assert!(sharpness(&RgbImage::new(4000, 2)).is_finite());
     }
 
     fn files_under(dir: &Path) -> Vec<PathBuf> {

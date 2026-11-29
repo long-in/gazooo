@@ -41,6 +41,7 @@ function usePhoto(runId: string, imageId: number, full: boolean, wanted: boolean
 
 /**
  * 見比べの 1 枚分の枠。`zoomable` のときは、ドラッグとホイールで共通の表示位置(`view`)を動かす。
+ * 押して離すと `onClick`(動かした場合は呼ばない)。キーとボタンの操作は、呼び出し側に用意する。
  * 画面に近づいてから読み込む(組の枚数が多いことがある)。
  */
 export function SimilarPane({
@@ -50,8 +51,7 @@ export function SimilarPane({
   view,
   onView,
   onSize,
-  onOpen,
-  openLabel,
+  onClick,
   className,
 }: {
   runId: string;
@@ -60,15 +60,15 @@ export function SimilarPane({
   view: View;
   onView: (update: (view: View) => View) => void;
   onSize?: (size: Size) => void;
-  onOpen?: () => void;
-  openLabel: string;
+  onClick?: () => void;
   className?: string;
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [visible, setVisible] = useState(false);
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  /** 押している間の位置。`moved` は、押してから動いた距離。 */
+  const drag = useRef<{ x: number; y: number; moved: number } | null>(null);
   const photo = usePhoto(runId, image.id, zoomable, visible);
 
   useEffect(() => {
@@ -114,32 +114,31 @@ export function SimilarPane({
   return (
     <div
       ref={ref}
-      role={onOpen ? "button" : undefined}
-      tabIndex={onOpen ? -1 : undefined}
-      aria-label={onOpen ? openLabel : undefined}
-      onDoubleClick={onOpen}
       onPointerDown={(e) => {
-        if (!zoomable || e.button !== 0) return;
-        drag.current = { x: e.clientX, y: e.clientY };
-        e.currentTarget.setPointerCapture(e.pointerId);
+        if (e.button !== 0) return;
+        drag.current = { x: e.clientX, y: e.clientY, moved: 0 };
+        if (zoomable) e.currentTarget.setPointerCapture(e.pointerId);
       }}
       onPointerMove={(e) => {
         const from = drag.current;
         if (!from) return;
         const dx = e.clientX - from.x;
         const dy = e.clientY - from.y;
-        drag.current = { x: e.clientX, y: e.clientY };
-        onView((v) => panView(v, dx, dy, image, size));
+        drag.current = { x: e.clientX, y: e.clientY, moved: from.moved + Math.abs(dx) + Math.abs(dy) };
+        if (zoomable) onView((v) => panView(v, dx, dy, image, size));
       }}
       onPointerUp={() => {
+        const from = drag.current;
         drag.current = null;
+        // 手ぶれ程度の動きは、クリックとして扱う
+        if (from && from.moved < 5) onClick?.();
       }}
       onPointerCancel={() => {
         drag.current = null;
       }}
       className={cn(
         "relative overflow-hidden rounded-md bg-black/40 select-none",
-        zoomable ? "cursor-grab touch-none active:cursor-grabbing" : onOpen && "cursor-zoom-in",
+        zoomable ? "cursor-grab touch-none active:cursor-grabbing" : onClick && "cursor-pointer",
         className,
       )}
     >

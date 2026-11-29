@@ -36,6 +36,8 @@ pub struct Skipped {
 pub struct CleanupOutcome {
     /// 整理できた(取り消しでは、戻せた)枚数。
     pub done: usize,
+    /// 中止して、処理しなかった枚数。
+    pub cancelled: usize,
     pub skipped: Vec<Skipped>,
     pub result: ResultView,
 }
@@ -70,6 +72,8 @@ pub(super) struct CleanupState {
     pub removed: BTreeSet<u32>,
     pub moves: Vec<MoveBatch>,
     pub busy: bool,
+    /// 中止が指示された。次のファイルから先は変えない。
+    cancel: bool,
 }
 
 impl CleanupState {
@@ -186,6 +190,12 @@ fn append_record(record: &Path, operation: &str, from: &Path, to: &Path) -> io::
     file.flush()
 }
 
+enum Step {
+    Continue,
+    Cancelled,
+    Discarded,
+}
+
 /// 整理の対象の 1 枚と、その組の「残る画像」。
 struct Task {
     image_id: u32,
@@ -271,6 +281,7 @@ impl FacesService {
         super::ensure_editable(held)?;
         let prepared = prepare(held)?;
         held.cleanup.busy = true;
+        held.cleanup.cancel = false;
         Ok(prepared)
     }
 
@@ -286,16 +297,42 @@ impl FacesService {
         }
     }
 
+    /// 次のファイルを処理するかどうか。結果が破棄されたか、中止されていれば止める。
+    fn next_step(&self, run_id: &str) -> Step {
+        let mut step = Step::Discarded;
+        self.update_cleanup(run_id, |c| {
+            step = if c.cancel {
+                Step::Cancelled
+            } else {
+                Step::Continue
+            };
+        });
+        step
+    }
+
+    /// 実行中の整理(ゴミ箱への移動・移動)を中止する。処理中の 1 ファイルは最後まで行う。
+    pub fn cancel_cleanup(&self, run_id: &str) -> AppResult<()> {
+        self.update_cleanup(run_id, |c| c.cancel = c.busy);
+        Ok(())
+    }
+
     fn finish_cleanup(
         &self,
         run_id: &str,
         done: usize,
+        cancelled: usize,
         skipped: Vec<Skipped>,
     ) -> AppResult<CleanupOutcome> {
         self.update_cleanup(run_id, |c| c.busy = false);
-        tracing::info!(done, skipped = skipped.len(), "similar images cleaned up");
+        tracing::info!(
+            done,
+            cancelled,
+            skipped = skipped.len(),
+            "similar images cleaned up"
+        );
         Ok(CleanupOutcome {
             done,
+            cancelled,
             skipped,
             result: self.require_view(run_id)?,
         })
@@ -311,11 +348,16 @@ impl FacesService {
         let tasks = self.begin_cleanup(run_id, |held| tasks(held, image_ids))?;
         let trasher: Arc<dyn Trasher> = Arc::clone(&self.trasher);
         let total = tasks.len();
-        let (mut done, mut skipped) = (0, Vec::new());
+        let (mut done, mut cancelled, mut skipped) = (0, 0, Vec::new());
         for (index, task) in tasks.into_iter().enumerate() {
-            // 結果が破棄された(ユーザーの切り替えなど)場合は、残りを変えない
-            if !self.update_cleanup(run_id, |_| {}) {
-                break;
+            // 結果が破棄された(ユーザーの切り替えなど)場合と、中止では、残りを変えない
+            match self.next_step(run_id) {
+                Step::Continue => {}
+                Step::Cancelled => {
+                    cancelled = total - index;
+                    break;
+                }
+                Step::Discarded => break,
             }
             let failure = match task.blocked() {
                 Some(reason) => Some(reason.to_string()),
@@ -342,7 +384,7 @@ impl FacesService {
                 total,
             });
         }
-        self.finish_cleanup(run_id, done, skipped)
+        self.finish_cleanup(run_id, done, cancelled, skipped)
     }
 
     /// 移動先を決める。対象フォルダそのものは選べない。
@@ -383,12 +425,17 @@ impl FacesService {
         })?;
         let record = dir.join(format!("gazooo-cleanup-{}.jsonl", uuid::Uuid::now_v7()));
         let total = tasks.len();
-        let (mut done, mut skipped) = (0, Vec::new());
+        let (mut done, mut cancelled, mut skipped) = (0, 0, Vec::new());
         let real_dir = std::fs::canonicalize(&dir).ok();
         let mut batch_started = false;
         for (index, (task, sha)) in tasks.into_iter().zip(shas).enumerate() {
-            if !self.update_cleanup(run_id, |_| {}) {
-                break;
+            match self.next_step(run_id) {
+                Step::Continue => {}
+                Step::Cancelled => {
+                    cancelled = total - index;
+                    break;
+                }
+                Step::Discarded => break,
             }
             let moved = (|| -> Result<PathBuf, String> {
                 if let Some(reason) = task.blocked() {
@@ -446,7 +493,7 @@ impl FacesService {
                 total,
             });
         }
-        self.finish_cleanup(run_id, done, skipped)
+        self.finish_cleanup(run_id, done, cancelled, skipped)
     }
 
     /// 直前の移動を元に戻す。元の場所に同じ名前があれば、上書きせずに知らせる。同期処理。
@@ -512,7 +559,7 @@ impl FacesService {
                 }
             }
         });
-        self.finish_cleanup(run_id, restored.len(), skipped)
+        self.finish_cleanup(run_id, restored.len(), 0, skipped)
     }
 }
 
@@ -630,6 +677,63 @@ mod tests {
         fn exists(&self, name: &str) -> bool {
             self.photos.join(name).exists()
         }
+    }
+
+    /// 1 枚処理するたびに、中止を指示する。
+    struct CancelAfterFirst {
+        service: Arc<FacesService>,
+        run: String,
+    }
+
+    impl FaceEvents for CancelAfterFirst {
+        fn cleanup(&self, _: &CleanupProgress) {
+            self.service.cancel_cleanup(&self.run).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancel_leaves_the_remaining_files_and_does_not_affect_the_next_run() {
+        let f = fixture("", false);
+        let events = CancelAfterFirst {
+            service: Arc::clone(&f.service),
+            run: f.run.clone(),
+        };
+        let ids = [f.id("c.png"), f.id("sub/a.png"), f.id("d.png")];
+        let outcome = f.service.cleanup_trash(&f.run, &ids, &events).unwrap();
+        assert_eq!(
+            (outcome.done, outcome.cancelled, outcome.skipped.len()),
+            (1, 2, 0)
+        );
+        assert_eq!(f.trash.trashed.lock().unwrap().len(), 1);
+        assert_eq!(
+            outcome.result.images.iter().filter(|i| i.removed).count(),
+            1
+        );
+
+        // 移動も、途中で中止でき、移した分は戻せる
+        let dest = f.root.join("moved");
+        std::fs::create_dir_all(&dest).unwrap();
+        f.service.set_cleanup_dir(&f.run, dest).unwrap();
+        let rest: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|&id| !outcome.result.images[id as usize].removed)
+            .collect();
+        let moved = f.service.cleanup_move(&f.run, &rest, &events).unwrap();
+        assert_eq!((moved.done, moved.cancelled), (1, 1));
+        assert_eq!(moved.result.undoable_moves, 1);
+        assert_eq!(f.service.cleanup_undo(&f.run).unwrap().done, 1);
+
+        // 実行していないときの中止は、次の実行に影響しない
+        f.service.cancel_cleanup(&f.run).unwrap();
+        let view = f.service.result().unwrap().unwrap();
+        let left: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|&id| !view.images[id as usize].removed)
+            .collect();
+        let outcome = f.service.cleanup_trash(&f.run, &left, &Silent).unwrap();
+        assert_eq!((outcome.done, outcome.cancelled), (left.len(), 0));
     }
 
     #[test]

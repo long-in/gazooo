@@ -214,6 +214,8 @@ pub struct ImageView {
     pub modified_at: Option<i64>,
     /// 整理(削除・移動)して、無いものとして扱う。
     pub removed: bool,
+    /// 鮮明さ(ぼけの少なさの目安)。類似画像を調べていなければ `None`。
+    pub sharpness: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -288,11 +290,8 @@ fn similar_items(analysis: &Analysis) -> Vec<similar::Item<'_>> {
         .filter_map(|(image_id, i)| {
             Some(similar::Item {
                 image_id,
-                name: &i.name,
                 width: i.width,
                 height: i.height,
-                bytes: i.bytes,
-                modified: i.modified,
                 features: i.similar.as_deref()?,
             })
         })
@@ -423,6 +422,7 @@ impl Held {
                     bytes: i.bytes,
                     modified_at: i.modified.and_then(unix_ms),
                     removed: self.cleanup.removed.contains(&id),
+                    sharpness: i.similar.as_ref().map(|f| f.sharpness),
                 })
                 .collect(),
             faces: (0..)

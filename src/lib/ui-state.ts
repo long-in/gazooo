@@ -1,5 +1,7 @@
 /** 画面の状態(パネルの開閉・幅・表示の密度。docs/29 §6)。`settings.uiState` に JSON で保存する。 */
 
+import { type Criteria, defaultCriteria, parseCriteria } from "@/lib/faces/recommend";
+
 export type Density = "compact" | "comfortable";
 
 /** 生成ページのモード(docs/38 §2)。かんたん = 初級者向け、詳細 = すべての項目。 */
@@ -16,6 +18,8 @@ export interface UiState {
   currentProjectId: string | null;
   /** ギャラリーのスコープ("all" / "favorites" / "unassigned" / "project:<id>"。docs/40 §5.1)。 */
   galleryScope: string;
+  /** 類似画像のおすすめの基準(docs/57 §13.8)。 */
+  similarCriteria: Criteria;
 }
 
 export const defaultUiState: UiState = {
@@ -25,6 +29,7 @@ export const defaultUiState: UiState = {
   widths: {},
   currentProjectId: null,
   galleryScope: "all",
+  similarCriteria: defaultCriteria,
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -48,6 +53,7 @@ export function parseUiState(raw: unknown): UiState {
     currentProjectId: typeof raw.currentProjectId === "string" && raw.currentProjectId !== "" ? raw.currentProjectId : null,
     // 形式の検証は復元側(`decodeEntry`)が行う。文字列以外は既定に戻す
     galleryScope: typeof raw.galleryScope === "string" ? raw.galleryScope : "all",
+    similarCriteria: parseCriteria(raw.similarCriteria),
   };
 }
 

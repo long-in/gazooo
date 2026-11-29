@@ -14,6 +14,8 @@ const api = vi.hoisted(() => ({
   facesCleanupTrash: vi.fn(),
   facesCleanupMove: vi.fn(),
   facesCleanupUndo: vi.fn(),
+  facesCleanupCancel: vi.fn(),
+  facesPickCleanupDir: vi.fn(),
 }));
 const handlers = vi.hoisted(() => ({ finished: null as ((f: FacesFinished) => void) | null }));
 
@@ -45,7 +47,9 @@ beforeEach(() => {
     undone: null,
     source: "folder",
     kinds: { faces: true, similar: true },
-    marks: {},
+    keeps: {},
+    skipConfirm: false,
+    moveDir: null,
     activeGroup: null,
     cleaning: null,
     cleaned: null,
@@ -55,64 +59,90 @@ beforeEach(() => {
 describe("faces-store", () => {
   it("選んだ内容で解析し、ギャラリーは人物の分類だけにする", async () => {
     api.facesStatus.mockResolvedValue(status());
-    useFacesStore.setState({ kinds: { faces: false, similar: true }, marks: { 1: "delete" } });
+    useFacesStore.setState({ kinds: { faces: false, similar: true }, keeps: { 1: true }, skipConfirm: true, moveDir: "x" });
     await useFacesStore.getState().analyze();
     expect(api.facesAnalyze).toHaveBeenLastCalledWith({ faces: false, similar: true });
-    expect(useFacesStore.getState().marks).toEqual({});
+    expect(useFacesStore.getState()).toMatchObject({ keeps: {}, skipConfirm: false, moveDir: null });
 
     useFacesStore.setState({ source: "gallery" });
     await useFacesStore.getState().analyze();
     expect(api.facesAnalyze).toHaveBeenLastCalledWith({ faces: true, similar: false });
   });
 
-  it("整理した画像の指定だけを消し、変えなかった画像の指定は残す", async () => {
-    const view = (removed: number[], groups: number[][]) =>
-      ({
-        runId: "a",
-        images: [0, 1, 2].map((id) => ({ id, removed: removed.includes(id) })),
-        similar: { level: "near", groups: groups.map((imageIds) => ({ imageIds, keepId: imageIds[0], identical: [] })) },
-      }) as unknown as FacesResult;
-    useFacesStore.setState({ result: view([], [[0, 1, 2]]), marks: { 1: "delete", 2: "delete" }, activeGroup: 0 });
+  const similarView = (removed: number[], groups: number[][], runId = "a") =>
+    ({
+      runId,
+      images: [0, 1, 2].map((id) => ({ id, removed: removed.includes(id) })),
+      similar: { level: "near", groups: groups.map((imageIds) => ({ imageIds, identical: [] })) },
+    }) as unknown as FacesResult;
+
+  it("整理の間は重ねて実行せず、残った組の選択を合わせる", async () => {
+    useFacesStore.setState({ result: similarView([], [[0, 1, 2]]), keeps: { 0: true }, activeGroup: 0 });
     let finish: (v: unknown) => void = () => {};
     api.facesCleanupTrash.mockReturnValue(new Promise((r) => (finish = r)));
     const running = useFacesStore.getState().cleanup("trash", [1, 2]);
-    expect(useFacesStore.getState().cleaning).toEqual({ done: 0, total: 2 });
-    // 実行中は、重ねて実行しない
+    expect(useFacesStore.getState().cleaning).toEqual({ done: 0, total: 2, kind: "trash", cancelling: false });
     await useFacesStore.getState().cleanup("trash", [1]);
     expect(api.facesCleanupTrash).toHaveBeenCalledTimes(1);
-    finish({ done: 1, skipped: [{ name: "c", reason: "x" }], result: view([1], [[0, 2]]) });
+    finish({ done: 1, cancelled: 0, skipped: [{ name: "c", reason: "x" }], result: similarView([1], [[0, 2]]) });
     await running;
     const state = useFacesStore.getState();
-    expect(state.marks).toEqual({ 2: "delete" });
-    expect(state.cleaned).toMatchObject({ kind: "trash", done: 1 });
+    // 残った画像 2 は、引き続き削除の対象
+    expect(state.keeps).toEqual({ 0: true });
+    expect(state.cleaned).toMatchObject({ kind: "trash", done: 1, cancelled: 0 });
     expect(state.cleaning).toBeNull();
   });
 
-  it("整理が失敗したら、結果を読み直して指定を合わせる", async () => {
-    const view = (removed: boolean) =>
-      ({ runId: "a", images: [{ id: 0, removed: false }, { id: 1, removed }] }) as unknown as FacesResult;
-    useFacesStore.setState({ result: view(false), marks: { 1: "delete" } });
+  it("移動を元に戻した組は未選択になり、戻った画像が削除の対象にならない", async () => {
+    useFacesStore.setState({ result: similarView([1, 2], []), keeps: { 0: true } });
+    api.facesCleanupUndo.mockResolvedValue({ done: 2, cancelled: 0, skipped: [], result: similarView([], [[0, 1, 2]]) });
+    await useFacesStore.getState().undoMove();
+    expect(useFacesStore.getState().keeps).toEqual({});
+  });
+
+  it("中止は実行中だけ送り、取り消しは中止できない", async () => {
+    await useFacesStore.getState().cancelCleanup();
+    expect(api.facesCleanupCancel).not.toHaveBeenCalled();
+    useFacesStore.setState({ result: similarView([], [[0, 1]]), cleaning: { done: 0, total: 1, kind: "undo", cancelling: false } });
+    await useFacesStore.getState().cancelCleanup();
+    expect(api.facesCleanupCancel).not.toHaveBeenCalled();
+    useFacesStore.setState({ cleaning: { done: 0, total: 2, kind: "trash", cancelling: false } });
+    await useFacesStore.getState().cancelCleanup();
+    expect(api.facesCleanupCancel).toHaveBeenCalledWith("a");
+    expect(useFacesStore.getState().cleaning?.cancelling).toBe(true);
+  });
+
+  it("移動先は選んだものを覚え、選ばなければ変えない", async () => {
+    useFacesStore.setState({ result: similarView([], []) });
+    api.facesPickCleanupDir.mockResolvedValueOnce("E:/keep").mockResolvedValueOnce(null);
+    expect(await useFacesStore.getState().chooseMoveDir()).toBe("E:/keep");
+    expect(await useFacesStore.getState().chooseMoveDir()).toBeNull();
+    expect(useFacesStore.getState().moveDir).toBe("E:/keep");
+  });
+
+  it("整理が失敗したら、結果を読み直して選択を合わせる", async () => {
+    useFacesStore.setState({ result: similarView([], [[0, 1, 2]]), keeps: { 0: true, 1: true } });
     api.facesCleanupMove.mockRejectedValue({ code: "VALIDATION", message: "x" });
-    api.facesGetResult.mockResolvedValue(view(true));
+    api.facesGetResult.mockResolvedValue(similarView([1], [[0, 2]]));
     await expect(useFacesStore.getState().cleanup("move", [1])).rejects.toBeDefined();
-    expect(useFacesStore.getState().marks).toEqual({});
+    expect(useFacesStore.getState().keeps).toEqual({ 0: true });
     expect(useFacesStore.getState().cleaning).toBeNull();
   });
 
-  it("類似画像の分け直しは指定を消し、同じ基準なら何もしない", async () => {
+  it("類似画像の分け直しは選択を消し、同じ基準なら何もしない", async () => {
     const similar = (level: "near" | "similar") => ({ runId: "a", similar: { level, groups: [] } }) as unknown as FacesResult;
-    useFacesStore.setState({ result: similar("near"), marks: { 1: "delete" }, activeGroup: 1 });
+    useFacesStore.setState({ result: similar("near"), keeps: { 1: true }, activeGroup: 1 });
     await useFacesStore.getState().regroupSimilar("near");
     expect(api.facesSimilarRegroup).not.toHaveBeenCalled();
-    expect(useFacesStore.getState().marks).toEqual({ 1: "delete" });
+    expect(useFacesStore.getState().keeps).toEqual({ 1: true });
 
     api.facesSimilarRegroup.mockRejectedValueOnce({ code: "VALIDATION", message: "x" });
     await expect(useFacesStore.getState().regroupSimilar("similar")).rejects.toBeDefined();
-    expect(useFacesStore.getState().marks).toEqual({ 1: "delete" });
+    expect(useFacesStore.getState().keeps).toEqual({ 1: true });
 
     api.facesSimilarRegroup.mockResolvedValue(similar("similar"));
     await useFacesStore.getState().regroupSimilar("similar");
-    expect(useFacesStore.getState().marks).toEqual({});
+    expect(useFacesStore.getState().keeps).toEqual({});
     expect(useFacesStore.getState().activeGroup).toBeNull();
   });
 
