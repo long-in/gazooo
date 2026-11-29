@@ -223,6 +223,11 @@ pub fn run() {
             commands::projects::project_update,
             commands::projects::project_reorder,
             commands::projects::project_delete,
+            commands::project_export::project_export_get_dir,
+            commands::project_export::project_export_pick_dir,
+            commands::project_export::project_export_start,
+            commands::project_export::project_export_cancel,
+            commands::project_export::project_export_open_dir,
             commands::storage::storage_change_images_dir,
             commands::assistant::assistant_status,
             commands::assistant::assistant_set_key,
@@ -402,6 +407,10 @@ pub fn run() {
                 paths.data_dir.join("models").join("face"),
             ));
             app.manage(commands::images::ExportJobs::default());
+            app.manage(services::project_export::ProjectExportService::new(
+                db.clone(),
+                paths.clone(),
+            ));
             // ComfyUI の起動管理(docs/15)。アプリが起動した子プロセスだけを管理し、終了時に停止する
             let engine_proc = EngineProcess::new(
                 Arc::new(TauriSink(app.handle().clone())),

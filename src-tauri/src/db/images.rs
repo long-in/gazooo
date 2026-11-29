@@ -102,6 +102,20 @@ pub fn list(
     Ok(rows)
 }
 
+/// プロジェクト(`None` = 未分類)の画像の相対パスを、古い順にすべて返す(docs/56 §4.1)。
+pub fn file_paths_in_project(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT file_path FROM images WHERE project_id IS ?1 ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map([project_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ImageRow>> {
     Ok(conn
         .query_row(

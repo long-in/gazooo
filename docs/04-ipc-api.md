@@ -104,7 +104,7 @@ ComfyUI のバージョンにより選択肢の形式が異なる(`[[...], {}]` 
 | コマンド | 引数 | 戻り値 | 説明 |
 |---|---|---|---|
 | `input_image_pick` | – | `InputImage \| null` | **Rust 側でファイル選択ダイアログを開き**、選ばれた PNG / JPEG を取り込む。キャンセル時は `null` |
-| `input_image_pick_many` | – | `InputImage[]` | **Rust 側でファイル選択ダイアログ(複数選択)を開き**、選ばれた PNG / JPEG をまとめて取り込む(顔の入れ替えの対象画像。docs/42)。1 回に最大 50 枚(超えた分は無視)。キャンセル時は空 |
+| `input_image_pick_many` | – | `InputImage[]` | **Rust 側でファイル選択ダイアログ(複数選択)を開き**、選ばれた PNG / JPEG をまとめて取り込む(顔の入れ替えの対象画像。docs/42)。1 回に最大 100 枚(超えた分は無視)。キャンセル時は空 |
 | `input_image_from_gallery` | `{ imageId: string }` | `InputImage` | ギャラリーの画像を参照画像として取り込む(`IMAGE_NOT_FOUND` あり) |
 | `input_image_get` | `{ path: string }` | `InputImage` | 既存の参照画像の情報を取得する(プリセット・再現の復元時に存在確認も兼ねる。無ければ `IMAGE_NOT_FOUND`) |
 | `mask_save` | リクエスト本文に PNG のバイト列(raw body) | `InputImage` | Inpaint のマスク(マスクエディタが描いた PNG)を検証し、グレースケール PNG として `inputs/` に保存する(v0.5。設計: 13 §3.4) |
@@ -451,9 +451,16 @@ type FacesResult = {
 | 種別 | 名前 | 内容 |
 |---|---|---|
 | コマンド | `input_image_set_drop_accepting` | `{ on: boolean }`。画像の指定欄が画面にある間だけ `true`。`false` にすると保持中のドロップを破棄する |
-| コマンド | `input_image_import_drop` | `{ dropId: string, max: number }` → `{ images: InputImage[], failed: { name: string, message: string }[], folders: number, overflow: number }`。ファイル名の順に取り込む。`max` は 1〜50 に丸める。保存先の移行中は断る |
+| コマンド | `input_image_import_drop` | `{ dropId: string, max: number }` → `{ images: InputImage[], failed: { name: string, message: string }[], folders: number, overflow: number }`。ファイル名の順に取り込む。`max` は 1〜100 に丸める。保存先の移行中は断る |
 | イベント | `input://drag` | `{ phase: "over" \| "leave", x: number, y: number }`(座標は物理ピクセル) |
 | イベント | `input://drop` | `{ dropId: string, x: number, y: number }` |
 
 - ファイルのパスはフロントエンドに渡さない・受け取らない。Rust は直近 1 回分のドロップだけをメモリに保持し、取り込みは 1 回限り。
 - 古い・不明な `dropId` は `VALIDATION`(`details.field = "dropId"`)。`failed[].name` はファイル名だけ。
+
+## 追記(v0.56・承認済み・実装済み): プロジェクトの一括ダウンロード
+
+- 新コマンド: `project_export_get_dir`(→ `string | null`)・`project_export_pick_dir`(Rust 側のフォルダ選択。→ `string | null`)・`project_export_start`(`{ projectIds, includeUnassigned }` → `{ jobId, total }`)・`project_export_cancel`(`{ jobId }`)・`project_export_open_dir`。保存先のパスは引数で受け取らない。
+- イベント: `project-export://progress`(`{ jobId, done, total, projectName }`)・`project-export://done`(`{ jobId, saved, skipped, failed: { projectName, fileName, error }[], failedCount, cancelled, error }`。`failed` は先頭 100 件まで)。
+- エラー: 対象が無い・実行中の二重開始は `VALIDATION`(`details.field = "projects"`)、保存先の不正・管理領域の内側は `VALIDATION`(`"outputDir"`)、存在しないプロジェクトは `PROJECT_NOT_FOUND`。データ移行中の `project_export_pick_dir` / `project_export_start` は `STORAGE_BUSY`。
+- 詳細は [56-project-download.md](56-project-download.md) §5。

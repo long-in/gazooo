@@ -17,6 +17,7 @@ use crate::services::migration::{
     MigrationService, MigrationSink, Target, engine_target,
 };
 use crate::services::models::{ModelService, is_local_engine};
+use crate::services::project_export::ProjectExportService;
 use crate::services::settings;
 use crate::services::storage::StorageService;
 
@@ -42,6 +43,8 @@ const BLOCKED_DURING_MIGRATION: &[&str] = &[
     "input_image_import_drop",
     "input_image_from_gallery",
     "mask_save",
+    "project_export_pick_dir",
+    "project_export_start",
     "models_download_start",
     "models_set_dir",
     "models_apply_dir_to_engine",
@@ -89,6 +92,7 @@ impl MigrationHost for TauriMigrationHost {
         }
         if self.0.state::<Arc<BackupService>>().is_busy()
             || self.0.state::<Arc<EngineInstaller>>().is_running()
+            || self.0.state::<Arc<ProjectExportService>>().is_running()
         {
             out.push(Blocker::Busy);
         }

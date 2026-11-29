@@ -4,6 +4,7 @@ import { ThemeProvider, useTheme } from "next-themes";
 import { toast } from "sonner";
 import { type ReactNode, useEffect, useEffectEvent, useRef } from "react";
 
+import { ProjectDownloadDialog } from "@/components/projects/project-download-dialog";
 import { Toaster } from "@/components/ui/sonner";
 import { UserGate } from "@/components/users/user-gate";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -27,13 +28,17 @@ import {
   onImageDeleted,
   onImageMoved,
   onProjectChanged,
+  onProjectExportDone,
+  onProjectExportProgress,
   onJobProgress,
   onJobUpdated,
   onModelsDone,
   onModelsProgress,
   onQueueState,
 } from "@/lib/tauri/events";
+import { exportSummary } from "@/lib/projects/export-summary";
 import { toAppError } from "@/lib/tauri/errors";
+import { type ProjectExportDone, projectExportOpenDir } from "@/lib/tauri/project-export";
 import { settingsGet } from "@/lib/tauri/settings";
 import { useAssistantStore } from "@/stores/assistant-store";
 import { useEngineInstallStore } from "@/stores/engine-install-store";
@@ -45,6 +50,7 @@ import { useLlmStore } from "@/stores/llm-store";
 import { useTranslateMtStore } from "@/stores/translate-mt-store";
 import { useStripStore } from "@/stores/strip-store";
 import { usePresetStore } from "@/stores/preset-store";
+import { useProjectExportStore } from "@/stores/project-export-store";
 import { useProjectStore } from "@/stores/project-store";
 import { useJobStore } from "@/stores/job-store";
 import { useModelsStore } from "@/stores/models-store";
@@ -187,6 +193,55 @@ function ProjectBootstrap() {
   }, [uiHydrated, loaded]);
 
   return null;
+}
+
+/**
+ * プロジェクトの一括ダウンロード(docs/56)の進捗・結果の購読とダイアログ。
+ * ダイアログを閉じたり画面を移ったりしても続くため、アプリ全体で 1 回だけ置く。
+ */
+function ProjectExportBootstrap() {
+  const t = useT();
+  const notify = useEffectEvent((done: ProjectExportDone) => {
+    if (!useProjectExportStore.getState().applyDone(done)) return;
+    const summary = exportSummary(done, t);
+    const options = {
+      description: done.error ? summary : undefined,
+      action: {
+        label: t("gallery.export.openDir"),
+        onClick: () => void projectExportOpenDir().catch(() => {}),
+      },
+      cancel:
+        done.failedCount > 0
+          ? {
+              label: t("projectExport.details"),
+              onClick: () => useProjectExportStore.getState().showResult(),
+            }
+          : undefined,
+    };
+    if (done.error) toast.error(done.error, options);
+    else if (done.failedCount > 0) toast.warning(summary, options);
+    else toast.success(summary, options);
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+    void Promise.all([
+      onProjectExportProgress((p) =>
+        useProjectExportStore.getState().applyProgress(p),
+      ),
+      onProjectExportDone((d) => notify(d)),
+    ]).then((fns) => {
+      if (cancelled) fns.forEach((fn) => fn());
+      else unlisteners.push(...fns);
+    });
+    return () => {
+      cancelled = true;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, []);
+
+  return <ProjectDownloadDialog />;
 }
 
 /** ジョブ・進捗・生成画像のイベント購読と、初期のジョブ一覧の取得。 */
@@ -441,6 +496,7 @@ function UserBoundary({ children }: { children: ReactNode }) {
       <JobBootstrap />
       <PresetBootstrap />
       <ProjectBootstrap />
+      <ProjectExportBootstrap />
       <AssistantBootstrap />
       <LlmBootstrap />
       <DebugBootstrap />
