@@ -15,6 +15,8 @@ import { type FacesAssignPreview, type FacesResult, facesPreviewAssign } from "@
 import type { Project } from "@/lib/tauri/projects";
 import { useFacesStore } from "@/stores/faces-store";
 
+import { usePlaceList } from "./place-names";
+
 /** 入力が止まってから、見積もりを取り直すまでの時間。 */
 const PREVIEW_DELAY_MS = 250;
 
@@ -81,6 +83,7 @@ export function AssignPanel({ result, targets }: { result: FacesResult; targets:
   const minImages = useFacesStore((s) => s.minImages);
   const setMinImages = useFacesStore((s) => s.setMinImages);
   const undone = useFacesStore((s) => s.undone);
+  const placeList = usePlaceList();
   const { assign, undoAssign } = useFacesStore.getState();
   const [confirm, setConfirm] = useState(false);
   /** 枚数の入力中の文字。途中の値(空や 1)を丸めると、続きが打てなくなる。 */
@@ -129,6 +132,20 @@ export function AssignPanel({ result, targets }: { result: FacesResult; targets:
         remaining: preview.remaining,
       })
     : "";
+  // 確認では、どこから何枚移るかを示す。プロジェクトから移す場合は、戻せる期限も伝える
+  const confirmText = preview
+    ? [
+        summary,
+        t("faces.assign.moves").replace(
+          "{list}",
+          placeList(preview.moves.map((m) => ({ place: m.projectId, count: m.moving }))),
+        ),
+        preview.moves.some((m) => m.projectId !== null) ? t("faces.assign.undoLimit") : "",
+        t("faces.assign.note"),
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
 
   if (assigned) {
     return (
@@ -155,6 +172,7 @@ export function AssignPanel({ result, targets }: { result: FacesResult; targets:
       {undone && (
         <p role="status" className="text-muted-foreground">
           {fill(t("faces.assign.undone"), { restored: undone.restored, deleted: undone.deletedProjects })}
+          {undone.orphaned > 0 && ` ${fill(t("faces.assign.orphaned"), { n: undone.orphaned })}`}
           {undone.keptProjects > 0 && ` ${fill(t("faces.assign.kept"), { n: undone.keptProjects })}`}
         </p>
       )}
@@ -195,7 +213,7 @@ export function AssignPanel({ result, targets }: { result: FacesResult; targets:
         open={confirm}
         destructive={false}
         title={t("faces.assign.confirm.title")}
-        description={`${summary} ${t("faces.assign.note")}`}
+        description={confirmText}
         confirmLabel={t("faces.assign.run")}
         cancelLabel={t("faces.dialog.cancel")}
         onOpenChange={setConfirm}

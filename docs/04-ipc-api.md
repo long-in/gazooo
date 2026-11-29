@@ -399,10 +399,10 @@ type SettingsPatch = Partial<Settings>;
 | `faces_cleanup_move` | `{ runId; imageIds }` | `FacesCleanupOutcome`(直前に選んだフォルダの直下へ移動する。上書きしない) |
 | `faces_cleanup_cancel` | `{ runId }` | –(実行中のゴミ箱への移動・移動を中止する。処理中の 1 ファイルは最後まで行う。取り消しは中止できない) |
 | `faces_cleanup_undo` | `{ runId }` | `FacesCleanupOutcome`(直前の移動を元に戻す。`done` は戻せた枚数) |
-| `faces_use_gallery` | `{ order: "newest" \| "oldest" }` | `FacesInput`(ログイン中のユーザーの未分類の画像を、最大 1 万枚、解析の対象にする) |
-| `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining }` |
+| `faces_use_gallery` | `{ order: "newest" \| "oldest"; unassigned: boolean; projectIds: string[] }` | `FacesInput`(ログイン中のユーザーの、指定した範囲(未分類・プロジェクト。複数可)の画像を、合計で最大 1 万枚、解析の対象にする。範囲の指定がなければ `VALIDATION`(`details.field = "sources"`)、存在しないプロジェクトは `PROJECT_NOT_FOUND`) |
+| `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining; moves: { projectId: string \| null; moving: number }[] }`(`moves` は移す枚数の、元の場所ごとの内訳) |
 | `faces_assign` | `{ runId; plan }` | `FacesResult`(`assigned` に結果) |
-| `faces_assign_undo` | `{ runId }` | `{ outcome: { restored; deletedProjects; keptProjects }; result: FacesResult }` |
+| `faces_assign_undo` | `{ runId }` | `{ outcome: { restored; orphaned; deletedProjects; keptProjects }; result: FacesResult }` |
 
 ```ts
 type FacesStatus = {
@@ -417,6 +417,7 @@ type FacesStatus = {
 type FacesInput = {
   source: "folder" | "gallery"; dir: string; images: number; subDirs: number; tooMany: boolean;
   excluded: number;                           // ギャラリーで、上限を超えて対象外になる枚数
+  sources: (string | null)[];                 // ギャラリーで指定した範囲(null = 未分類。未分類が先頭)。フォルダは空
 };
 type FaceGroupPlan = {                        // 指定のないグループは振り分けない
   number: number;
@@ -438,6 +439,7 @@ type FacesCleanupOutcome = {
 type FacesResult = {
   runId: string; inputDir: string; strictness: number;
   source: "folder" | "gallery";
+  sources: (string | null)[];                       // ギャラリーで指定した範囲(null = 未分類)。フォルダは空
   assigned: { createdProjects: number; existingProjects: number; moved: number; unchanged: number } | null;
   groups: { number: number; name: string | null; faceIds: number[] }[];  // 分けた直後は 2 個以上で、多い順に number が 1 から。修正しても number は変わらない
   edited: boolean;                                  // 手で修正した(分け直すと消える)
@@ -448,7 +450,7 @@ type FacesResult = {
     level: "near" | "similar";                      // 解析の直後は "near"
     groups: { imageIds: number[]; identical: number[][] }[];  // 2 枚以上の組。枚数の多い順。identical は中身が同じファイルの集まり。残すおすすめはフロントが基準に従って決める(57 §13.8)
   } | null;
-  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean; sharpness: number | null }[];  // name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒。sharpness は鮮明さ(ぼけの少なさの目安。類似画像を調べていなければ null)
+  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean; sharpness: number | null; projectId: string | null }[];  // projectId は、ギャラリーの画像の解析した時点の所属(未分類とフォルダは null)。name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒。sharpness は鮮明さ(ぼけの少なさの目安。類似画像を調べていなければ null)
   faces: { id: number; imageId: number; bbox: [number, number, number, number] }[];  // 元の画像の px(左・上・右・下)
   failed: { name: string; error: string }[];
 };
@@ -463,9 +465,10 @@ type FacesResult = {
 - 同じ `strictness` での `faces_regroup` は、手での修正を残す。
 - `faces_image_preview` は、解析の後に変わった・削除されたファイルを `VALIDATION` にする。
 - イベント: `faces://progress`(`FacesProgress`。間引いて送る)・`faces://finished`(`FacesFinished`)・`faces://model`(`FacesModelProgress`)。破棄した解析のイベントは送らない。
-- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId" | "kinds" | "imageIds" | "cleanupDir"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
+- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId" | "kinds" | "imageIds" | "cleanupDir" | "sources"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
 - ログアウトすると、解析を止めて結果を破棄する。
-- `faces_assign` は 1 つのトランザクションで行い、実行の時点で未分類の画像だけを移す。成功すると、プロジェクトごとに `image://moved`、続けて `project://changed` を送る。取り消し(`projectId: null`)も同じ。
+- `faces_assign` は 1 つのトランザクションで行い、実行の時点で元の場所(解析した時点の所属)にある画像だけを移す。行き先が元の場所と同じ画像は移さない。成功すると、移した先ごとに `image://moved`、続けて `project://changed` を送る。取り消しは、各画像を元の場所(元のプロジェクトが削除されていれば未分類。その枚数が `orphaned`)へ戻し、戻した先ごとに `image://moved` を送る。
+- 解析の範囲が 1 つのプロジェクトだけの場合、そのプロジェクトを振り分け先にした `faces_preview_assign`・`faces_assign` は `VALIDATION`(`details.field = "plan"`)。
 - 振り分けた結果は、取り消すまで、再実行・分け直し・修正を `VALIDATION`(`details.field = "analysis"`)にする。
 - 振り分け先の誤りは `VALIDATION`(`details.field = "plan" | "name"`)か `PROJECT_NOT_FOUND`。
 

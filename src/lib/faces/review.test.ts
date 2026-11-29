@@ -22,7 +22,10 @@ const folder = (images: number, tooMany = false) => ({
   subDirs: 0,
   tooMany,
   excluded: 0,
+  sources: [],
 });
+
+const chosen = (images: number, places = 1) => ({ places, images });
 
 const status = (patch: Partial<FacesStatus> = {}): FacesStatus => ({
   modelInstalled: true,
@@ -33,6 +36,19 @@ const status = (patch: Partial<FacesStatus> = {}): FacesStatus => ({
   running: null,
   hasResult: false,
   ...patch,
+});
+
+const image = (id: number, faceIds: number[], removed: boolean) => ({
+  id,
+  name: String(id),
+  width: 1,
+  height: 1,
+  faceIds,
+  bytes: 1,
+  modifiedAt: null,
+  removed,
+  sharpness: null,
+  projectId: null,
 });
 
 const face = (id: number, imageId: number): Face => ({ id, imageId, bbox: [0, 0, 10, 10] });
@@ -65,10 +81,10 @@ describe("グループの表示", () => {
   it("顔がない画像を数える", () => {
     expect(
       noFaceImages([
-        { id: 0, name: "a", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: false, sharpness: null },
-        { id: 1, name: "b", width: 1, height: 1, faceIds: [0], bytes: 1, modifiedAt: null, removed: false, sharpness: null },
+        image(0, [], false),
+        image(1, [0], false),
         // 整理した画像は数えない
-        { id: 2, name: "c", width: 1, height: 1, faceIds: [], bytes: 1, modifiedAt: null, removed: true, sharpness: null },
+        image(2, [], true),
       ]),
     ).toBe(1);
   });
@@ -80,11 +96,11 @@ describe("グループの表示", () => {
       vcRuntime: { ok: false },
       input: { source: "folder", images: 3, tooMany: false },
     } as unknown as Parameters<typeof analyzeBlockReason>[0];
-    expect(analyzeBlockReason(status, "folder", 0, { faces: false, similar: true })).toBeNull();
-    expect(analyzeBlockReason(status, "folder", 0, { faces: true, similar: true })).toBe("model");
-    expect(analyzeBlockReason(status, "folder", 0, { faces: false, similar: false })).toBe("noKinds");
+    expect(analyzeBlockReason(status, "folder", chosen(0), { faces: false, similar: true })).toBeNull();
+    expect(analyzeBlockReason(status, "folder", chosen(0), { faces: true, similar: true })).toBe("model");
+    expect(analyzeBlockReason(status, "folder", chosen(0), { faces: false, similar: false })).toBe("noKinds");
     // ギャラリーは、選択にかかわらず人物の分類
-    expect(analyzeBlockReason(status, "gallery", 3, { faces: false, similar: true })).toBe("model");
+    expect(analyzeBlockReason(status, "gallery", chosen(3), { faces: false, similar: true })).toBe("model");
   });
 
   it("開く対象の顔を返し、消えたグループは null", () => {
@@ -111,10 +127,11 @@ describe("解析を始められる条件", () => {
     expect(analyzeBlockReason(status({ input: folder(10001, true) }))).toBe("tooMany");
   });
 
-  it("ギャラリーは、フォルダの指定に関係なく、未分類があれば始められる", () => {
-    expect(analyzeBlockReason(status({ input: null }), "gallery", 3)).toBeNull();
-    expect(analyzeBlockReason(status(), "gallery", 0)).toBe("noUnassigned");
-    expect(analyzeBlockReason(status({ modelInstalled: false }), "gallery", 3)).toBe("model");
+  it("ギャラリーは、フォルダの指定に関係なく、選んだ範囲に画像があれば始められる", () => {
+    expect(analyzeBlockReason(status({ input: null }), "gallery", chosen(3))).toBeNull();
+    expect(analyzeBlockReason(status(), "gallery", chosen(0, 0))).toBe("noSelection");
+    expect(analyzeBlockReason(status(), "gallery", chosen(0))).toBe("noGalleryImages");
+    expect(analyzeBlockReason(status({ modelInstalled: false }), "gallery", chosen(3))).toBe("model");
     const gallery = { ...folder(3), source: "gallery" as const };
     expect(analyzeBlockReason(status({ input: gallery }), "folder")).toBe("noInput");
   });

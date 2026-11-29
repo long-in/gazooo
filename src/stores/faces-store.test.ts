@@ -193,13 +193,14 @@ describe("faces-store", () => {
     api.facesUseGallery.mockImplementation(async () => void order.push("use"));
     api.facesAnalyze.mockImplementation(async () => void order.push("analyze"));
     api.facesStatus.mockResolvedValue(status());
-    await useFacesStore.getState().analyzeGallery("newest");
+    await useFacesStore.getState().analyzeGallery("newest", { unassigned: true, projectIds: ["p"] });
     expect(order).toEqual(["use", "analyze"]);
+    expect(api.facesUseGallery).toHaveBeenLastCalledWith("newest", true, ["p"]);
   });
 
   it("取り消すと、結果と取り消しの内容を反映する", async () => {
     useFacesStore.setState({ result: result("a") });
-    const outcome = { restored: 2, deletedProjects: 1, keptProjects: 0 };
+    const outcome = { restored: 2, orphaned: 0, deletedProjects: 1, keptProjects: 0 };
     api.facesAssignUndo.mockResolvedValue({ outcome, result: result("a") });
     await useFacesStore.getState().undoAssign();
     expect(useFacesStore.getState().undone).toEqual(outcome);

@@ -1,4 +1,5 @@
-//! ギャラリーの未分類の画像を、顔のグループでプロジェクトに整理する(docs/53 §15)。
+//! ギャラリーの画像(未分類と、指定したプロジェクト)を、顔のグループでプロジェクトに整理する
+//! (docs/53 §15・§18)。
 //!
 //! **画像ファイルは読むだけ。** DB に書くのは、新しい `projects` の行と、
 //! 対象の画像の `images.project_id` だけ(§15.6)。
@@ -22,15 +23,64 @@ pub enum Order {
     Oldest,
 }
 
-/// 未分類の画像の `(id, 相対パス)` を最大 `limit` 件と、未分類の総数を返す。
-pub fn list_unassigned(
+/// ギャラリーの画像と、その所属(`None` = 未分類)。解析した時点の所属が「元の場所」になる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalleryImage {
+    pub id: String,
+    pub project_id: Option<String>,
+}
+
+/// 解析の対象になる画像と、そのファイルの相対パス。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetImage {
+    pub image: GalleryImage,
+    pub file_path: String,
+}
+
+/// 解析の対象に選んだ場所を確かめて、重複を除いて返す(未分類が先頭。§18.1)。
+pub fn check_sources(
     conn: &Connection,
+    unassigned: bool,
+    project_ids: &[String],
+) -> AppResult<Vec<Option<String>>> {
+    let mut sources: Vec<Option<String>> = Vec::new();
+    if unassigned {
+        sources.push(None);
+    }
+    for id in project_ids {
+        if !projects_repo::exists(conn, id)? {
+            return Err(AppError::ProjectNotFound(id.clone()));
+        }
+        let source = Some(id.clone());
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    if sources.is_empty() {
+        return Err(AppError::validation(
+            "sources",
+            "解析する範囲を選んでください",
+        ));
+    }
+    Ok(sources)
+}
+
+/// 選んだ場所の画像を最大 `limit` 件と、選んだ場所の画像の総数を返す。
+/// 上限と順序は、選んだ場所の合計に適用する。
+pub fn list_targets(
+    conn: &Connection,
+    sources: &[Option<String>],
     order: Order,
     limit: usize,
-) -> AppResult<(Vec<(String, String)>, usize)> {
+) -> AppResult<(Vec<TargetImage>, usize)> {
+    const FILTER: &str =
+        "((?1 AND project_id IS NULL) OR project_id IN (SELECT value FROM json_each(?2)))";
+    let unassigned = sources.contains(&None);
+    let ids: Vec<&str> = sources.iter().flatten().map(String::as_str).collect();
+    let ids = serde_json::to_string(&ids).map_err(|e| AppError::internal(e.to_string()))?;
     let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM images WHERE project_id IS NULL",
-        [],
+        &format!("SELECT COUNT(*) FROM images WHERE {FILTER}"),
+        params![unassigned, ids],
         |r| r.get(0),
     )?;
     let direction = match order {
@@ -38,11 +88,19 @@ pub fn list_unassigned(
         Order::Oldest => "ASC",
     };
     let mut statement = conn.prepare(&format!(
-        "SELECT id, file_path FROM images WHERE project_id IS NULL
-          ORDER BY created_at {direction}, id {direction} LIMIT ?1"
+        "SELECT id, file_path, project_id FROM images WHERE {FILTER}
+          ORDER BY created_at {direction}, id {direction} LIMIT ?3"
     ))?;
     let rows = statement
-        .query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![unassigned, ids, limit as i64], |r| {
+            Ok(TargetImage {
+                image: GalleryImage {
+                    id: r.get(0)?,
+                    project_id: r.get(2)?,
+                },
+                file_path: r.get(1)?,
+            })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok((rows, total as usize))
 }
@@ -172,8 +230,8 @@ pub fn check_targets(conn: &Connection, targets: &[Target]) -> AppResult<()> {
 /// 実行した内容(取り消しに使う)。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applied {
-    /// `(プロジェクト id, そこへ移した画像の id)`。
-    pub moved: Vec<(String, Vec<String>)>,
+    /// `(プロジェクト id, そこへ移した画像)`。画像の所属は、移す前の元の場所。
+    pub moved: Vec<(String, Vec<GalleryImage>)>,
     pub created: Vec<String>,
     /// 画像を移した、既存のプロジェクトの数。
     pub existing: usize,
@@ -189,26 +247,27 @@ impl Applied {
 
 /// 1 つのトランザクションで、プロジェクトを作って画像を移す(§15.5)。失敗したら何も変えない。
 ///
-/// `plan` は `(振り分け先, 画像の id)`。実行の時点で未分類の画像だけを移し、
+/// `plan` は `(振り分け先, 画像)`。実行の時点で元の場所にある画像だけを移し、
 /// 移す画像がなくなった新しいプロジェクトは作らない。
 pub fn apply(
     conn: &mut Connection,
-    plan: &[(Target, Vec<String>)],
+    plan: &[(Target, Vec<GalleryImage>)],
     now: i64,
 ) -> AppResult<Applied> {
     let tx = conn.transaction()?;
     let mut applied = Applied::default();
     let mut existing = HashSet::new();
     {
-        let mut is_unassigned =
-            tx.prepare("SELECT 1 FROM images WHERE id = ?1 AND project_id IS NULL")?;
+        // `IS` で比べて、未分類(NULL)も同じように扱う
+        let mut is_at_source =
+            tx.prepare("SELECT 1 FROM images WHERE id = ?1 AND project_id IS ?2")?;
         let mut assign =
-            tx.prepare("UPDATE images SET project_id = ?2 WHERE id = ?1 AND project_id IS NULL")?;
-        for (target, ids) in plan {
+            tx.prepare("UPDATE images SET project_id = ?2 WHERE id = ?1 AND project_id IS ?3")?;
+        for (target, images) in plan {
             let mut movable = Vec::new();
-            for id in ids {
-                if is_unassigned.exists([id])? {
-                    movable.push(id);
+            for image in images {
+                if is_at_source.exists(params![image.id, image.project_id])? {
+                    movable.push(image);
                 } else {
                     applied.unchanged += 1;
                 }
@@ -232,9 +291,9 @@ pub fn apply(
                 Target::None => continue,
             };
             let mut moved = Vec::with_capacity(movable.len());
-            for id in movable {
-                if assign.execute(params![id, project_id])? > 0 {
-                    moved.push(id.clone());
+            for image in movable {
+                if assign.execute(params![image.id, project_id, image.project_id])? > 0 {
+                    moved.push(image.clone());
                 }
             }
             applied.moved.push((project_id, moved));
@@ -248,26 +307,40 @@ pub fn apply(
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoOutcome {
-    /// 未分類に戻した画像の数。
+    /// 元の場所(元のプロジェクトが無ければ未分類)へ戻した画像の数。
     pub restored: usize,
+    /// `restored` のうち、元のプロジェクトが削除されていて、未分類へ戻した画像の数。
+    pub orphaned: usize,
     pub deleted_projects: usize,
     /// この実行で作ったが、使われているので残したプロジェクトの数。
     pub kept_projects: usize,
 }
 
-/// 取り消し。移した先にまだある画像を未分類へ戻し、この実行で作ったプロジェクトは、
-/// 画像もジョブも生成設定も無ければ削除する。戻した画像も返す。
-pub fn undo(conn: &mut Connection, applied: &Applied) -> AppResult<(UndoOutcome, Vec<String>)> {
+/// 取り消し。移した先にまだある画像をそれぞれの元の場所へ戻し、この実行で作ったプロジェクトは、
+/// 画像もジョブも生成設定も無ければ削除する。戻した画像(所属は戻した先)も返す。
+pub fn undo(
+    conn: &mut Connection,
+    applied: &Applied,
+) -> AppResult<(UndoOutcome, Vec<GalleryImage>)> {
     let tx = conn.transaction()?;
     let mut outcome = UndoOutcome::default();
     let mut restored = Vec::new();
     {
         let mut back =
-            tx.prepare("UPDATE images SET project_id = NULL WHERE id = ?1 AND project_id = ?2")?;
-        for (project_id, ids) in &applied.moved {
-            for id in ids {
-                if back.execute(params![id, project_id])? > 0 {
-                    restored.push(id.clone());
+            tx.prepare("UPDATE images SET project_id = ?3 WHERE id = ?1 AND project_id = ?2")?;
+        for (project_id, images) in &applied.moved {
+            for image in images {
+                // 元のプロジェクトが削除されていれば、未分類へ戻す
+                let (to, orphaned) = match &image.project_id {
+                    Some(source) if !projects_repo::exists(&tx, source)? => (None, true),
+                    source => (source.clone(), false),
+                };
+                if back.execute(params![image.id, project_id, to])? > 0 {
+                    outcome.orphaned += usize::from(orphaned);
+                    restored.push(GalleryImage {
+                        id: image.id.clone(),
+                        project_id: to,
+                    });
                 }
             }
         }
@@ -475,8 +548,44 @@ pub(super) mod tests {
         .unwrap()
     }
 
-    fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+    /// 未分類の画像。
+    fn ids(list: &[&str]) -> Vec<GalleryImage> {
+        at(None, list)
+    }
+
+    /// 元の場所が `source` の画像。
+    fn at(source: Option<&str>, list: &[&str]) -> Vec<GalleryImage> {
+        list.iter()
+            .map(|id| GalleryImage {
+                id: id.to_string(),
+                project_id: source.map(str::to_string),
+            })
+            .collect()
+    }
+
+    fn sources(list: &[Option<&str>]) -> Vec<Option<String>> {
+        list.iter().map(|s| s.map(str::to_string)).collect()
+    }
+
+    /// `seed` に加えて、プロジェクト `src`(s1・s2)を作る。
+    fn seed_source(c: &Connection) {
+        seed(c);
+        projects_repo::insert(c, "src", "Src", None, 1).unwrap();
+        for (id, created) in [("s1", 10), ("s2", 11)] {
+            let job = format!("job-{id}");
+            crate::db::jobs::insert(c, &job, "{}", "p", "m", 0).unwrap();
+            c.execute(
+                "INSERT INTO images (id, job_id, file_path, thumb_path, width, height, seed, file_size,
+                                     is_favorite, created_at, project_id)
+                 VALUES (?1, ?2, ?3, ?3, 1, 1, 0, 7, 0, ?4, 'src')",
+                params![id, job, format!("a/{id}.png"), created],
+            )
+            .unwrap();
+        }
+    }
+
+    fn listed(rows: &[TargetImage]) -> Vec<&str> {
+        rows.iter().map(|r| r.image.id.as_str()).collect()
     }
 
     fn project_count(c: &Connection) -> i64 {
@@ -485,21 +594,108 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn lists_only_unassigned_images_in_the_requested_order() {
+    async fn lists_only_the_selected_places_in_the_requested_order() {
+        database()
+            .call(|c| {
+                seed_source(c);
+                let unassigned = sources(&[None]);
+                let (newest, total) = list_targets(c, &unassigned, Order::Newest, 2)?;
+                assert_eq!(total, 3);
+                assert_eq!(listed(&newest), ["i3", "i2"]);
+                let (oldest, _) = list_targets(c, &unassigned, Order::Oldest, 10)?;
+                assert_eq!(listed(&oldest), ["i1", "i2", "i3"]);
+
+                let (one, total) = list_targets(c, &sources(&[Some("src")]), Order::Oldest, 10)?;
+                assert_eq!((listed(&one), total), (vec!["s1", "s2"], 2));
+                assert!(
+                    one.iter()
+                        .all(|r| r.image.project_id.as_deref() == Some("src"))
+                );
+
+                let two = sources(&[Some("src"), Some("old")]);
+                let (rows, _) = list_targets(c, &two, Order::Oldest, 10)?;
+                assert_eq!(listed(&rows), ["o1", "s1", "s2"]);
+
+                // 上限と順序は、選んだ場所の合計に適用する
+                let mixed = sources(&[None, Some("src")]);
+                let (rows, total) = list_targets(c, &mixed, Order::Newest, 3)?;
+                assert_eq!((listed(&rows), total), (vec!["s2", "s1", "i3"], 5));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sources_are_checked_and_deduplicated() {
         database()
             .call(|c| {
                 seed(c);
-                let (newest, total) = list_unassigned(c, Order::Newest, 2)?;
-                assert_eq!(total, 3);
+                let twice = ["old".to_string(), "old".to_string()];
                 assert_eq!(
-                    newest.iter().map(|r| &r.0).collect::<Vec<_>>(),
-                    ["i3", "i2"]
+                    check_sources(c, true, &twice)?,
+                    sources(&[None, Some("old")])
                 );
-                let (oldest, _) = list_unassigned(c, Order::Oldest, 10)?;
+                assert!(check_sources(c, false, &[]).is_err());
+                assert!(check_sources(c, true, &["no-such".to_string()]).is_err());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn images_return_to_their_own_places() {
+        database()
+            .call(|c| {
+                seed_source(c);
+                let before = untouched(c);
+                let mut images = ids(&["i1"]);
+                images.extend(at(Some("src"), &["s1", "s2"]));
+                let applied = apply(
+                    c,
+                    &[
+                        (new("A"), images),
+                        // 元の場所が違う(解析の後に移された)画像は変えない
+                        (new("B"), at(Some("src"), &["i2"])),
+                    ],
+                    100,
+                )?;
+                assert_eq!((applied.moved_count(), applied.unchanged), (3, 1));
+                assert_eq!(project_of(c, "i2"), None);
+                assert!(
+                    projects_repo::exists(c, "src")?,
+                    "空になった元のプロジェクトは残す"
+                );
+
+                let (outcome, restored) = undo(c, &applied)?;
                 assert_eq!(
-                    oldest.iter().map(|r| &r.0).collect::<Vec<_>>(),
-                    ["i1", "i2", "i3"]
+                    (outcome.restored, outcome.orphaned, outcome.deleted_projects),
+                    (3, 0, 1)
                 );
+                assert_eq!(restored.len(), 3);
+                assert_eq!(project_of(c, "i1"), None);
+                assert_eq!(project_of(c, "s1").as_deref(), Some("src"));
+                assert_eq!(project_of(c, "s2").as_deref(), Some("src"));
+                assert_eq!(untouched(c), before);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn undo_returns_to_unassigned_when_the_source_is_gone() {
+        database()
+            .call(|c| {
+                seed_source(c);
+                let applied = apply(c, &[(existing("old"), at(Some("src"), &["s1"]))], 100)?;
+                c.execute("DELETE FROM projects WHERE id = 'src'", [])?;
+                let (outcome, restored) = undo(c, &applied)?;
+                assert_eq!((outcome.restored, outcome.orphaned), (1, 1));
+                assert_eq!(restored, ids(&["s1"]));
+                assert_eq!(project_of(c, "s1"), None);
+                assert_eq!(project_of(c, "o1").as_deref(), Some("old"));
                 Ok(())
             })
             .await
@@ -537,11 +733,12 @@ pub(super) mod tests {
                     outcome,
                     UndoOutcome {
                         restored: 2,
+                        orphaned: 0,
                         deleted_projects: 1,
                         kept_projects: 0
                     }
                 );
-                assert_eq!(restored, ["i1", "i2"]);
+                assert_eq!(restored, ids(&["i1", "i2"]));
                 assert_eq!(project_of(c, "i1"), None);
                 assert_eq!(
                     project_of(c, "o1").as_deref(),
@@ -595,6 +792,7 @@ pub(super) mod tests {
                     outcome,
                     UndoOutcome {
                         restored: 2,
+                        orphaned: 0,
                         deleted_projects: 1,
                         kept_projects: 1
                     }
