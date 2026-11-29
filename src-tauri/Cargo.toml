@@ -1,6 +1,6 @@
 [package]
 name = "gazooo"
-version = "0.1.0"
+version = "0.3.0"
 description = "Local image generation desktop app"
 authors = ["gazooo"]
 license = ""
