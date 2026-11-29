@@ -10,7 +10,7 @@ import type {
   ConvertProgress,
 } from "./convert";
 import type { EngineStatus } from "./engine";
-import type { FacesFinished, FacesModelProgress, FacesProgress } from "./faces";
+import type { FacesCleanupProgress, FacesFinished, FacesModelProgress, FacesProgress } from "./faces";
 import type { InstallState } from "./engine-install";
 import type { EngineProcState } from "./engine-process";
 import type { ImageExportDone, ImageExportProgress } from "./images";
@@ -194,3 +194,6 @@ export const onFacesFinished = (handler: (f: FacesFinished) => void) =>
 
 export const onFacesModel = (handler: (p: FacesModelProgress) => void) =>
   subscribe<FacesModelProgress>("faces://model", handler);
+
+export const onFacesCleanup = (handler: (p: FacesCleanupProgress) => void) =>
+  subscribe<FacesCleanupProgress>("faces://cleanup", handler);

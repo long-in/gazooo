@@ -1,6 +1,6 @@
 /** 顔で分類の確認画面のロジック(docs/53 §3)。DOM に依存しない純粋関数。 */
 
-import type { Face, FaceGroup, FaceImage, FacesResult, FacesSource, FacesStatus } from "@/lib/tauri/faces";
+import type { Face, FaceGroup, FaceImage, FacesKinds, FacesResult, FacesSource, FacesStatus } from "@/lib/tauri/faces";
 import type { Language } from "@/lib/tauri/settings";
 
 /** 一度に解析できる画像の上限(Rust 側と同じ。docs/53 §4)。 */
@@ -37,7 +37,9 @@ export function imageCount(faceIds: number[], faces: Face[]): number {
   return new Set(faceIds.map((id) => faces[id]?.imageId)).size;
 }
 
-export const noFaceImages = (images: FaceImage[]) => images.filter((i) => i.faceIds.length === 0).length;
+/** 顔がない画像の数。整理して無くなった画像は数えない。 */
+export const noFaceImages = (images: FaceImage[]) =>
+  images.filter((i) => !i.removed && i.faceIds.length === 0).length;
 
 /** 開いて中を見る対象。 */
 export type OpenTarget = number | "unclassified";
@@ -47,17 +49,35 @@ export function facesOf(result: FacesResult, target: OpenTarget): number[] | nul
   return result.groups.find((g) => g.number === target)?.faceIds ?? null;
 }
 
-export type AnalyzeBlock = "running" | "vcRuntime" | "model" | "noInput" | "noImages" | "tooMany" | "noUnassigned";
+export type AnalyzeBlock =
+  | "running"
+  | "noKinds"
+  | "vcRuntime"
+  | "model"
+  | "noInput"
+  | "noImages"
+  | "tooMany"
+  | "noUnassigned";
+
+export const FACES_ONLY: FacesKinds = { faces: true, similar: false };
+
+/** 実際に調べる内容。ギャラリーは人物の分類だけ(docs/57 §3.0)。 */
+export const effectiveKinds = (source: FacesSource, kinds: FacesKinds): FacesKinds =>
+  source === "gallery" ? FACES_ONLY : kinds;
 
 /** 解析を始められない理由。始められるなら null。`unassigned` はギャラリーの未分類の枚数。 */
 export function analyzeBlockReason(
   status: FacesStatus,
   source: FacesSource = "folder",
   unassigned = 0,
+  kinds: FacesKinds = FACES_ONLY,
 ): AnalyzeBlock | null {
   if (status.running) return "running";
-  if (!status.modelInstalled) return "model";
-  if (!status.vcRuntime.ok) return "vcRuntime";
+  const wanted = effectiveKinds(source, kinds);
+  if (!wanted.faces && !wanted.similar) return "noKinds";
+  // 顔のモデルと Visual C++ ランタイムは、人物の分類を調べる場合だけ必要
+  if (wanted.faces && !status.modelInstalled) return "model";
+  if (wanted.faces && !status.vcRuntime.ok) return "vcRuntime";
   // ギャラリーの対象は、解析を始めるときに選ぶ
   if (source === "gallery") return unassigned === 0 ? "noUnassigned" : null;
   const input = folderInput(status);

@@ -193,6 +193,12 @@ pub fn run() {
             commands::faces::faces_model_cancel,
             commands::faces::faces_pick_input_dir,
             commands::faces::faces_analyze,
+            commands::faces::faces_similar_regroup,
+            commands::faces::faces_image_thumbnail,
+            commands::faces::faces_pick_cleanup_dir,
+            commands::faces::faces_cleanup_trash,
+            commands::faces::faces_cleanup_move,
+            commands::faces::faces_cleanup_undo,
             commands::faces::faces_cancel,
             commands::faces::faces_discard,
             commands::faces::faces_get_result,
@@ -405,6 +411,7 @@ pub fn run() {
             app.manage(services::convert::ConvertService::new());
             app.manage(services::faces::FacesService::new(
                 paths.data_dir.join("models").join("face"),
+                Arc::new(OsTrash),
             ));
             app.manage(commands::images::ExportJobs::default());
             app.manage(services::project_export::ProjectExportService::new(

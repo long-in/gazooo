@@ -5,6 +5,7 @@
 //! - 通信するのは、ユーザーの操作による ONNX Runtime とモデルの取得だけ。ログには件数と時間だけを残す。
 
 pub mod analyze;
+pub mod cleanup;
 pub mod cluster;
 pub mod gallery;
 pub mod infer;
@@ -12,30 +13,34 @@ pub mod model;
 pub mod review;
 pub mod runtime;
 pub mod scan;
+pub mod similar;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use image::codecs::jpeg::JpegEncoder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::services::convert;
 use crate::services::events::EventSink;
+use crate::services::images::Trasher;
 use crate::services::jobs::join_rel;
 use crate::services::models::download::{CancelMode, DownloadPolicy, Outcome, Phase};
 use analyze::{Analysis, Stop};
+use cleanup::{CleanupProgress, CleanupState};
 use gallery::{Applied, Destination, GroupPlan, Order, Target, UndoOutcome};
 use infer::{FaceBackend, OnnxBackend};
 use model::AssetSet;
 use review::{Group, Grouping, MoveTarget};
 use runtime::VcRuntime;
 use scan::Scanned;
+use similar::Level;
 
 /// 「まとめ方」の初期値と範囲(§5)。大きいほど厳しく、分かれやすい。
 pub const DEFAULT_STRICTNESS: f32 = 0.40;
@@ -43,6 +48,8 @@ const STRICTNESS_RANGE: (f32, f32) = (0.30, 0.50);
 /// 確認画面で表示する写真の、長辺の上限(§3.1)。
 const PREVIEW_SIDE: u32 = 1600;
 const PREVIEW_QUALITY: u8 = 85;
+/// 原寸の見比べ(docs/57 §4.2)の画質。圧縮の粗さを足さないようにする。
+const FULL_QUALITY: u8 = 95;
 
 // ---------------------------------------------------------------- 型
 
@@ -67,6 +74,29 @@ pub enum Source {
     Folder,
     /// ギャラリーの未分類の画像(§15)。
     Gallery,
+}
+
+/// 調べる内容(docs/57 §3.0)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Kinds {
+    /// 人物の分類。
+    pub faces: bool,
+    /// 類似画像。
+    pub similar: bool,
+}
+
+impl Kinds {
+    pub const FACES: Self = Self {
+        faces: true,
+        similar: false,
+    };
+}
+
+/// 類似画像の結果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SimilarView {
+    pub level: Level,
+    pub groups: Vec<similar::Group>,
 }
 
 /// 振り分けた場合の見積もり。
@@ -178,6 +208,12 @@ pub struct ImageView {
     pub width: u32,
     pub height: u32,
     pub face_ids: Vec<u32>,
+    /// ファイルのバイト数。
+    pub bytes: u64,
+    /// 更新日時(Unix ミリ秒)。分からなければ `None`。
+    pub modified_at: Option<i64>,
+    /// 整理(削除・移動)して、無いものとして扱う。
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -209,6 +245,12 @@ pub struct ResultView {
     pub unclassified: Vec<u32>,
     /// 手で修正した(分け直すと消える)。
     pub edited: bool,
+    /// 人物の分類を調べた。
+    pub faces_analyzed: bool,
+    /// 類似画像を調べていなければ `None`。
+    pub similar: Option<SimilarView>,
+    /// [元に戻す] で戻せる、直前の移動の枚数。
+    pub undoable_moves: usize,
     pub images: Vec<ImageView>,
     pub faces: Vec<FaceView>,
     pub failed: Vec<FailedView>,
@@ -219,6 +261,7 @@ pub trait FaceEvents: Send + Sync {
     fn progress(&self, _p: &Progress) {}
     fn finished(&self, _f: &Finished) {}
     fn model(&self, _p: &ModelProgress) {}
+    fn cleanup(&self, _p: &CleanupProgress) {}
 }
 
 pub fn validate_strictness(value: f32) -> AppResult<f32> {
@@ -233,14 +276,45 @@ pub fn validate_strictness(value: f32) -> AppResult<f32> {
     }
 }
 
-/// 向きを反映して、長辺が上限以下の JPEG にする。
-fn render_preview(path: &std::path::Path) -> AppResult<Vec<u8>> {
+fn unix_ms(time: SystemTime) -> Option<i64> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// 比べる値がある画像の一覧。
+fn similar_items(analysis: &Analysis) -> Vec<similar::Item<'_>> {
+    (0..)
+        .zip(&analysis.images)
+        .filter_map(|(image_id, i)| {
+            Some(similar::Item {
+                image_id,
+                name: &i.name,
+                width: i.width,
+                height: i.height,
+                bytes: i.bytes,
+                modified: i.modified,
+                features: i.similar.as_deref()?,
+            })
+        })
+        .collect()
+}
+
+/// 解析結果の画像を、まとめ方に従って組にする。中止されると `None`。
+/// 整理した画像も含めて組にし、表示のときに除く(取り消しで戻せるようにする)。
+fn group_similar(analysis: &Analysis, level: Level, cancel: &AtomicBool) -> Option<SimilarView> {
+    similar::group(&similar_items(analysis), level, cancel)
+        .map(|groups| SimilarView { level, groups })
+}
+
+/// 向きを反映した JPEG にする。`full` でなければ、長辺を上限以下にする。
+fn render_preview(path: &std::path::Path, full: bool) -> AppResult<Vec<u8>> {
     let mut image = convert::decode(path).map_err(AppError::Storage)?;
-    if image.width().max(image.height()) > PREVIEW_SIDE {
+    if !full && image.width().max(image.height()) > PREVIEW_SIDE {
         image = image.thumbnail(PREVIEW_SIDE, PREVIEW_SIDE);
     }
+    let quality = if full { FULL_QUALITY } else { PREVIEW_QUALITY };
     let mut out = Vec::new();
-    JpegEncoder::new_with_quality(&mut out, PREVIEW_QUALITY)
+    JpegEncoder::new_with_quality(&mut out, quality)
         .encode_image(&image.to_rgb8())
         .map_err(|e| AppError::Storage(e.to_string()))?;
     Ok(out)
@@ -272,6 +346,11 @@ struct GalleryHeld {
 }
 
 struct Held {
+    cleanup: CleanupState,
+    /// 直前に選んだ移動先。
+    cleanup_dir: Option<PathBuf>,
+    faces_analyzed: bool,
+    similar: Option<SimilarView>,
     gallery: Option<GalleryHeld>,
     run_id: String,
     input_dir: PathBuf,
@@ -281,6 +360,14 @@ struct Held {
 }
 
 impl Held {
+    /// 顔のある画像が、整理されずに残っているか。
+    fn has_face(&self, face_id: u32) -> bool {
+        self.analysis
+            .faces
+            .get(face_id as usize)
+            .is_some_and(|f| !self.cleanup.removed.contains(&f.image_id))
+    }
+
     fn view(&self) -> ResultView {
         ResultView {
             run_id: self.run_id.clone(),
@@ -296,9 +383,35 @@ impl Held {
                 .map(AssignOutcome::from),
             input_dir: self.input_dir.to_string_lossy().into_owned(),
             strictness: self.strictness,
-            groups: self.grouping.groups.clone(),
-            unclassified: self.grouping.unclassified.clone(),
+            // 整理した画像の顔は除く。グループ分け自体は変えないので、取り消すと戻る
+            groups: self
+                .grouping
+                .groups
+                .iter()
+                .filter_map(|g| {
+                    let mut group = g.clone();
+                    group.face_ids.retain(|&f| self.has_face(f));
+                    (!group.face_ids.is_empty()).then_some(group)
+                })
+                .collect(),
+            unclassified: self
+                .grouping
+                .unclassified
+                .iter()
+                .copied()
+                .filter(|&f| self.has_face(f))
+                .collect(),
             edited: self.grouping.edited,
+            faces_analyzed: self.faces_analyzed,
+            similar: self.similar.as_ref().map(|s| SimilarView {
+                level: s.level,
+                groups: similar::without(
+                    &s.groups,
+                    &similar_items(&self.analysis),
+                    &self.cleanup.removed,
+                ),
+            }),
+            undoable_moves: self.cleanup.undoable(),
             images: (0..)
                 .zip(&self.analysis.images)
                 .map(|(id, i)| ImageView {
@@ -307,6 +420,9 @@ impl Held {
                     width: i.width,
                     height: i.height,
                     face_ids: i.face_ids.clone(),
+                    bytes: i.bytes,
+                    modified_at: i.modified.and_then(unix_ms),
+                    removed: self.cleanup.removed.contains(&id),
                 })
                 .collect(),
             faces: (0..)
@@ -355,6 +471,8 @@ pub struct FacesService {
     backend: Arc<dyn FaceBackend>,
     /// Visual C++ ランタイムの確認(テストでは差し替える)。
     vc_runtime: fn() -> VcRuntime,
+    /// ファイルを OS のゴミ箱へ移す(テストでは差し替える)。
+    trasher: Arc<dyn Trasher>,
     state: Mutex<State>,
 }
 
@@ -382,6 +500,12 @@ fn input_view(input: &Input) -> InputView {
 
 /// 修正できない状態(振り分け済み・実行中)なら断る。
 fn ensure_editable(held: &Held) -> AppResult<()> {
+    if held.cleanup.busy {
+        return Err(AppError::validation(
+            "analysis",
+            "画像を整理しています。終わるまで待ってください",
+        ));
+    }
     if held
         .gallery
         .as_ref()
@@ -397,7 +521,7 @@ fn ensure_editable(held: &Held) -> AppResult<()> {
 
 impl FacesService {
     /// `model_dir` はアプリのデータ領域内の `models/face/`(Q-462)。
-    pub fn new(model_dir: PathBuf) -> Arc<Self> {
+    pub fn new(model_dir: PathBuf, trasher: Arc<dyn Trasher>) -> Arc<Self> {
         let assets = AssetSet::production();
         let backend = Arc::new(OnnxBackend {
             library: assets.library_path(&model_dir),
@@ -410,6 +534,7 @@ impl FacesService {
             AssetSet::policy(),
             backend,
             runtime::check,
+            trasher,
         )
     }
 
@@ -419,6 +544,7 @@ impl FacesService {
         policy: DownloadPolicy,
         backend: Arc<dyn FaceBackend>,
         vc_runtime: fn() -> VcRuntime,
+        trasher: Arc<dyn Trasher>,
     ) -> Arc<Self> {
         Arc::new(Self {
             model_dir,
@@ -426,6 +552,7 @@ impl FacesService {
             policy,
             backend,
             vc_runtime,
+            trasher,
             state: Mutex::new(State::default()),
         })
     }
@@ -596,16 +723,29 @@ impl FacesService {
     }
 
     /// 解析を始める。前の結果は破棄する。`runId` を返す。
-    pub fn start(self: &Arc<Self>, events: Arc<dyn FaceEvents>) -> AppResult<String> {
-        if !self.assets.installed(&self.model_dir) {
+    /// 顔のモデルと Visual C++ ランタイムは、人物の分類を調べる場合だけ必要(docs/57 §3.0)。
+    pub fn start(self: &Arc<Self>, kinds: Kinds, events: Arc<dyn FaceEvents>) -> AppResult<String> {
+        // ギャラリーは、人物の分類だけを調べる
+        let gallery = self
+            .lock()?
+            .input
+            .as_ref()
+            .is_some_and(|i| i.gallery.is_some());
+        let kinds = if gallery { Kinds::FACES } else { kinds };
+        if !kinds.faces && !kinds.similar {
+            return Err(AppError::validation("kinds", "調べる内容を選んでください"));
+        }
+        if kinds.faces && !self.assets.installed(&self.model_dir) {
             return Err(AppError::validation(
                 "model",
                 "先にモデルを取得してください",
             ));
         }
         // 足りない状態で読み込むと、アプリごと異常終了することがある
-        let vc = (self.vc_runtime)();
-        if !vc.ok {
+        if kinds.faces
+            && let vc = (self.vc_runtime)()
+            && !vc.ok
+        {
             return Err(AppError::validation(
                 "vcRuntime",
                 format!(
@@ -622,6 +762,10 @@ impl FacesService {
             let input = s.input.clone().ok_or_else(|| {
                 AppError::validation("inputDir", "対象のフォルダを選んでください")
             })?;
+            // 上で調べた後に、対象がギャラリーに変わっていないことを確かめる
+            if input.gallery.is_some() != gallery {
+                return Err(AppError::validation("inputDir", "対象が変わりました"));
+            }
             if input.scanned.images.is_empty() {
                 return Err(AppError::validation("inputDir", "画像がありません"));
             }
@@ -629,6 +773,13 @@ impl FacesService {
                 return Err(AppError::validation(
                     "inputDir",
                     "画像が多すぎます(1 万枚まで)。対象のフォルダを分けてください",
+                ));
+            }
+            // 整理の途中で結果を作り直すと、どこまで進んだか分からなくなる
+            if s.result.as_ref().is_some_and(|h| h.cleanup.busy) {
+                return Err(AppError::validation(
+                    "analysis",
+                    "画像を整理しています。終わるまで待ってください",
                 ));
             }
             s.result = None;
@@ -645,11 +796,18 @@ impl FacesService {
         };
         let service = Arc::clone(self);
         let id = run_id.clone();
-        std::thread::spawn(move || service.execute(id, &input, &cancel, events.as_ref()));
+        std::thread::spawn(move || service.execute(id, kinds, &input, &cancel, events.as_ref()));
         Ok(run_id)
     }
 
-    fn execute(&self, run_id: String, input: &Input, cancel: &AtomicBool, events: &dyn FaceEvents) {
+    fn execute(
+        &self,
+        run_id: String,
+        kinds: Kinds,
+        input: &Input,
+        cancel: &AtomicBool,
+        events: &dyn FaceEvents,
+    ) {
         let started = Instant::now();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let (workers, threads) = parallelism(cores);
@@ -676,20 +834,37 @@ impl FacesService {
                 events.progress(&p);
             }
         };
-        let result = self
-            .backend
-            .workers(workers, threads)
+        let prepared = if kinds.faces {
+            self.backend.workers(workers, threads)
+        } else {
+            // 画像の読み込みだけなので、顔の推論より多く並べる
+            Ok((0..cores.clamp(1, 4))
+                .map(|_| Box::new(analyze::NoFaces) as Box<dyn infer::FaceWorker>)
+                .collect())
+        };
+        let result = prepared
             .map_err(Stop::Failed)
             .and_then(|w| {
                 analyze::analyze(
                     &input.scanned.dir,
                     &input.scanned.images,
                     w,
+                    kinds.similar,
                     cancel,
                     analyze::MAX_FACES,
                     cores,
                     &progress,
                 )
+            })
+            .and_then(|analysis| {
+                // 組にするのは時間がかかる場合があるので、ロックの外で行う
+                let similar = if kinds.similar {
+                    let found = group_similar(&analysis, Level::default(), cancel);
+                    Some(found.ok_or(Stop::Cancelled)?)
+                } else {
+                    None
+                };
+                Ok((analysis, similar))
             });
 
         let mut finished = Finished {
@@ -705,11 +880,12 @@ impl FacesService {
             }
             s.run = None;
             match result {
-                Ok(analysis) if !cancel.load(Ordering::SeqCst) => {
+                Ok((analysis, similar)) if !cancel.load(Ordering::SeqCst) => {
                     tracing::info!(
                         images = analysis.images.len(),
                         faces = analysis.faces.len(),
                         failed = analysis.failed.len(),
+                        similar_groups = similar.as_ref().map_or(0, |s| s.groups.len()),
                         seconds = started.elapsed().as_secs(),
                         "face analysis finished"
                     );
@@ -729,6 +905,10 @@ impl FacesService {
                         busy: false,
                     });
                     s.result = Some(Held {
+                        cleanup: CleanupState::default(),
+                        cleanup_dir: None,
+                        faces_analyzed: kinds.faces,
+                        similar,
                         gallery,
                         run_id,
                         input_dir: input.scanned.dir.clone(),
@@ -790,6 +970,33 @@ impl FacesService {
                 Grouping::automatic(held.analysis.faces.len(), &held.analysis.merges, strictness);
         }
         Ok(held.view())
+    }
+
+    /// 類似画像を、解析し直さずに分け直す。同期処理。
+    pub fn regroup_similar(&self, run_id: &str, level: Level) -> AppResult<ResultView> {
+        let mut s = self.lock()?;
+        let held = Self::held_result(&mut s, run_id)?;
+        let current = held
+            .similar
+            .as_ref()
+            .ok_or_else(|| AppError::validation("analysis", "類似画像を調べていません"))?;
+        if current.level != level {
+            ensure_editable(held)?;
+            held.similar = group_similar(&held.analysis, level, &AtomicBool::new(false));
+        }
+        Ok(held.view())
+    }
+
+    /// 類似画像の一覧に出す、画像の縮小版(JPEG)。
+    pub fn image_thumbnail(&self, run_id: &str, image_id: u32) -> AppResult<Vec<u8>> {
+        self.lock()?
+            .result
+            .as_ref()
+            .filter(|h| h.run_id == run_id)
+            .and_then(|h| h.analysis.images.get(image_id as usize))
+            .and_then(|i| i.similar.as_ref())
+            .map(|f| f.thumbnail.clone())
+            .ok_or_else(|| AppError::validation("imageId", "画像が見つかりません"))
     }
 
     /// `run_id` の結果のグループ分けを、手で修正する。
@@ -996,7 +1203,8 @@ impl FacesService {
     }
 
     /// 確認画面で表示する写真(JPEG)。元のファイルを読み直して作り、保持しない(§3.1)。同期処理。
-    pub fn preview(&self, run_id: &str, image_id: u32) -> AppResult<Vec<u8>> {
+    /// `full` は元の解像度(類似画像の原寸の見比べ用)。
+    pub fn preview(&self, run_id: &str, image_id: u32, full: bool) -> AppResult<Vec<u8>> {
         // 読み込みは時間がかかるので、ロックを外してから行う
         let record = self
             .lock()?
@@ -1016,7 +1224,7 @@ impl FacesService {
         if meta.len() != record.bytes || meta.modified().ok() != record.modified {
             return Err(changed());
         }
-        render_preview(&record.path)
+        render_preview(&record.path, full)
     }
 
     /// 顔の切り出し画像(JPEG)。
@@ -1032,7 +1240,7 @@ impl FacesService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::mpsc;
 
     use super::*;
@@ -1052,7 +1260,7 @@ mod tests {
         }
     }
 
-    struct Channel(Mutex<mpsc::Sender<Finished>>);
+    pub struct Channel(pub Mutex<mpsc::Sender<Finished>>);
 
     impl FaceEvents for Channel {
         fn finished(&self, f: &Finished) {
@@ -1111,16 +1319,19 @@ mod tests {
             AssetSet::policy(),
             Arc::new(MockBackend),
             vc_runtime,
+            Arc::new(crate::services::images::OsTrash),
         )
     }
 
-    fn service(dir: &std::path::Path, installed: bool) -> Arc<FacesService> {
+    pub fn service(dir: &std::path::Path, installed: bool) -> Arc<FacesService> {
         service_with(dir, installed, runtime_ok)
     }
 
     fn run_to_end(service: &Arc<FacesService>) -> Finished {
         let (tx, rx) = mpsc::channel();
-        service.start(Arc::new(Channel(Mutex::new(tx)))).unwrap();
+        service
+            .start(Kinds::FACES, Arc::new(Channel(Mutex::new(tx))))
+            .unwrap();
         rx.recv_timeout(Duration::from_secs(30)).unwrap()
     }
 
@@ -1168,12 +1379,12 @@ mod tests {
         let regrouped = service.regroup(0.35).unwrap();
         assert!(!regrouped.edited && regrouped.groups[0].name.is_none());
 
-        let preview = service.preview(&run, 0).unwrap();
+        let preview = service.preview(&run, 0, false).unwrap();
         assert_eq!(image::load_from_memory(&preview).unwrap().width(), 64);
-        assert!(service.preview(&run, 99).is_err());
+        assert!(service.preview(&run, 99, false).is_err());
         picture(&dir.join("photos"), "1.png", 2, 30, false);
         std::fs::write(dir.join("photos/2.png"), b"changed").unwrap();
-        assert!(service.preview(&run, 1).is_err());
+        assert!(service.preview(&run, 1, true).is_err());
 
         assert_eq!(service.regroup(0.5).unwrap().strictness, 0.5);
         assert!(service.regroup(0.2).is_err());
@@ -1191,10 +1402,12 @@ mod tests {
         let without = service(&dir, false);
         let (tx, _rx) = mpsc::channel();
         let events: Arc<dyn FaceEvents> = Arc::new(Channel(Mutex::new(tx)));
-        let err = without.start(Arc::clone(&events)).unwrap_err();
+        let err = without
+            .start(Kinds::FACES, Arc::clone(&events))
+            .unwrap_err();
         assert!(err.to_string().contains("モデル"));
         let with = service(&dir, true);
-        assert!(with.start(events).is_err());
+        assert!(with.start(Kinds::FACES, events).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1208,11 +1421,115 @@ mod tests {
         service.set_input(photos).unwrap();
         let (tx, _rx) = mpsc::channel();
         let err = service
-            .start(Arc::new(Channel(Mutex::new(tx))))
+            .start(Kinds::FACES, Arc::new(Channel(Mutex::new(tx))))
             .unwrap_err();
         assert!(err.to_string().contains("Visual C++"));
         let status = service.status().unwrap();
         assert!(!status.vc_runtime.ok && status.running.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 推論の準備が呼ばれたら失敗する。
+    struct UnusableBackend;
+
+    impl FaceBackend for UnusableBackend {
+        fn workers(&self, _: usize, _: usize) -> Result<Vec<Box<dyn FaceWorker>>, String> {
+            panic!("類似画像だけの解析で、推論を準備した");
+        }
+    }
+
+    fn run_kinds(service: &Arc<FacesService>, kinds: Kinds) -> ResultView {
+        let (tx, rx) = mpsc::channel();
+        service
+            .start(kinds, Arc::new(Channel(Mutex::new(tx))))
+            .unwrap();
+        let finished = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(finished.outcome, RunOutcome::Done, "{:?}", finished.error);
+        service.result().unwrap().unwrap()
+    }
+
+    const SIMILAR_ONLY: Kinds = Kinds {
+        faces: false,
+        similar: true,
+    };
+
+    #[test]
+    fn finds_similar_images_across_folders_without_models_or_runtime() {
+        let dir = temp_dir();
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(photos.join("sub")).unwrap();
+        // 同じ画素の画像は、フォルダが違っても同じ組になる
+        picture(&photos, "1.png", 1, 3, false);
+        picture(&photos.join("sub"), "2.png", 1, 3, false);
+        picture(&photos, "3.png", 200, 200, false);
+        let mut service = service_with(&dir, false, runtime_old);
+        Arc::get_mut(&mut service).unwrap().backend = Arc::new(UnusableBackend);
+        service.set_input(photos).unwrap();
+
+        let (tx, _rx) = mpsc::channel();
+        let events: Arc<dyn FaceEvents> = Arc::new(Channel(Mutex::new(tx)));
+        let nothing = Kinds {
+            faces: false,
+            similar: false,
+        };
+        assert!(service.start(nothing, Arc::clone(&events)).is_err());
+        // 人物の分類を含むと、モデルが必要
+        let both = Kinds {
+            faces: true,
+            similar: true,
+        };
+        assert!(service.start(both, events).is_err());
+
+        let result = run_kinds(&service, SIMILAR_ONLY);
+        assert!(!result.faces_analyzed && result.faces.is_empty() && result.groups.is_empty());
+        let found = result.similar.unwrap();
+        assert_eq!(found.level, Level::Near);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].image_ids.len(), 2);
+        assert_eq!(found.groups[0].identical.len(), 1);
+        assert!(
+            result
+                .images
+                .iter()
+                .all(|i| i.bytes > 0 && i.modified_at.is_some())
+        );
+
+        let run = result.run_id;
+        let looser = service.regroup_similar(&run, Level::Similar).unwrap();
+        assert_eq!(looser.similar.unwrap().level, Level::Similar);
+        assert!(service.regroup_similar("old-run", Level::Near).is_err());
+        assert!(service.image_thumbnail(&run, 0).is_ok());
+        assert!(service.image_thumbnail(&run, 99).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn analyzes_faces_and_similar_images_together_only_when_asked() {
+        let dir = temp_dir();
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        picture(&photos, "1.png", 1, 3, false);
+        picture(&photos, "2.png", 1, 3, false);
+        let service = service(&dir, true);
+        service.set_input(photos).unwrap();
+
+        let both = Kinds {
+            faces: true,
+            similar: true,
+        };
+        let result = run_kinds(&service, both);
+        assert!(result.faces_analyzed);
+        assert_eq!(result.groups.len(), 1);
+        assert_eq!(result.similar.unwrap().groups.len(), 1);
+
+        let result = run_kinds(&service, Kinds::FACES);
+        assert!(result.similar.is_none());
+        assert!(
+            service
+                .regroup_similar(&result.run_id, Level::Similar)
+                .is_err()
+        );
+        assert!(service.image_thumbnail(&result.run_id, 0).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1258,13 +1575,17 @@ mod tests {
             (Source::Gallery, 3, 0)
         );
         let (tx, rx) = mpsc::channel();
-        service.start(Arc::new(Channel(Mutex::new(tx)))).unwrap();
+        // ギャラリーでは、類似画像を指定しても人物の分類だけを調べる
+        service
+            .start(SIMILAR_ONLY, Arc::new(Channel(Mutex::new(tx))))
+            .unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(30)).unwrap().outcome,
             RunOutcome::Done
         );
         let result = service.result().unwrap().unwrap();
         assert_eq!(result.source, Source::Gallery);
+        assert!(result.faces_analyzed && result.similar.is_none());
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.groups.len(), 1);
         let run = result.run_id;
@@ -1316,7 +1637,9 @@ mod tests {
         let service = service(&dir, true);
         service.set_input(photos).unwrap();
         let (tx, rx) = mpsc::channel();
-        service.start(Arc::new(Channel(Mutex::new(tx)))).unwrap();
+        service
+            .start(Kinds::FACES, Arc::new(Channel(Mutex::new(tx))))
+            .unwrap();
         rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let run = service.result().unwrap().unwrap().run_id;
         let db = gallery::tests::database();
@@ -1333,8 +1656,10 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("large.png");
         image::RgbImage::new(3200, 800).save(&path).unwrap();
-        let small = image::load_from_memory(&render_preview(&path).unwrap()).unwrap();
+        let small = image::load_from_memory(&render_preview(&path, false).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (1600, 400));
+        let full = image::load_from_memory(&render_preview(&path, true).unwrap()).unwrap();
+        assert_eq!((full.width(), full.height()), (3200, 800));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

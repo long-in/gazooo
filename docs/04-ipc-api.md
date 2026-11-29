@@ -374,7 +374,7 @@ type SettingsPatch = Partial<Settings>;
 
 ## 追記(v0.54・承認済み・一部実装済み): 顔で分類(53)
 
-段階 B・C・F で実装したコマンドを示す。フォルダへの書き出しは段階 D で追加する。
+段階 B・C・F で実装したコマンドと、類似画像(設計 57 の段階 B)で追加・変更したコマンドを示す。フォルダへの書き出しは段階 D で追加する。
 
 | コマンド | 引数 | 戻り値 |
 |---|---|---|
@@ -382,7 +382,9 @@ type SettingsPatch = Partial<Settings>;
 | `faces_model_download` | – | –(ONNX Runtime とモデルのうち足りないものを取得する。進捗と結果は `faces://model`) |
 | `faces_model_cancel` | – | –(途中のファイルは残し、次回は続きから取得する) |
 | `faces_pick_input_dir` | – | `FacesInput \| null`(ダイアログは Rust 側。キャンセルは `null`) |
-| `faces_analyze` | – | `runId`(直前に選んだフォルダを解析する。前の結果は破棄する) |
+| `faces_analyze` | `{ faces: boolean; similar: boolean }` | `runId`(直前に選んだ対象を、指定した内容で解析する。前の結果は破棄する。両方 `false` は不可。ギャラリーは指定にかかわらず人物の分類だけ) |
+| `faces_similar_regroup` | `{ runId; level: "near" \| "similar" }` | `FacesResult`(類似画像を、解析し直さずに分け直す) |
+| `faces_image_thumbnail` | `{ runId; imageId }` | 画像の縮小版(長辺 256px 以下の JPEG。`ArrayBuffer`。類似画像を調べた場合だけ) |
 | `faces_cancel` | `{ runId }` | – |
 | `faces_discard` | – | –(解析を止め、対象フォルダと結果を破棄する) |
 | `faces_get_result` | – | `FacesResult \| null` |
@@ -391,7 +393,11 @@ type SettingsPatch = Partial<Settings>;
 | `faces_rename_group` | `{ runId; number; name }` | `FacesResult`(空の名前は番号の名前に戻す) |
 | `faces_merge_groups` | `{ runId; numbers }`(2 つ以上) | `FacesResult`(最も小さい番号にまとめる) |
 | `faces_move_faces` | `{ runId; faceIds; target }`。`target` は `{ kind: "group"; number }` か `{ kind: "unclassified" }` | `FacesResult`(空になったグループは消える) |
-| `faces_image_preview` | `{ runId; imageId }` | 写真(向きを反映し、長辺 1600px 以下の JPEG。`ArrayBuffer`) |
+| `faces_image_preview` | `{ runId; imageId; full?: boolean }` | 写真(向きを反映した JPEG。`ArrayBuffer`)。長辺 1600px 以下。`full` が `true` なら元の解像度(類似画像の原寸の見比べ用) |
+| `faces_pick_cleanup_dir` | `{ runId }` | `string \| null`(類似画像の移動先。ダイアログは Rust 側。対象フォルダそのものは `VALIDATION`) |
+| `faces_cleanup_trash` | `{ runId; imageIds }` | `FacesCleanupOutcome`(OS のゴミ箱へ移す) |
+| `faces_cleanup_move` | `{ runId; imageIds }` | `FacesCleanupOutcome`(直前に選んだフォルダの直下へ移動する。上書きしない) |
+| `faces_cleanup_undo` | `{ runId }` | `FacesCleanupOutcome`(直前の移動を元に戻す。`done` は戻せた枚数) |
 | `faces_use_gallery` | `{ order: "newest" \| "oldest" }` | `FacesInput`(ログイン中のユーザーの未分類の画像を、最大 1 万枚、解析の対象にする) |
 | `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining }` |
 | `faces_assign` | `{ runId; plan }` | `FacesResult`(`assigned` に結果) |
@@ -422,6 +428,11 @@ type FacesModelProgress = {
   received: number; total: number; bytesPerSec: number | null;
   error: { code: string; message: string } | null;
 };
+type FacesCleanupOutcome = {
+  done: number;
+  skipped: { name: string; reason: string }[];  // 変えなかった画像と理由
+  result: FacesResult;
+};
 type FacesResult = {
   runId: string; inputDir: string; strictness: number;
   source: "folder" | "gallery";
@@ -429,7 +440,13 @@ type FacesResult = {
   groups: { number: number; name: string | null; faceIds: number[] }[];  // 分けた直後は 2 個以上で、多い順に number が 1 から。修正しても number は変わらない
   edited: boolean;                                  // 手で修正した(分け直すと消える)
   unclassified: number[];                           // 1 個だけの顔の faceId
-  images: { id: number; name: string; width: number; height: number; faceIds: number[] }[];  // name は相対パス。顔なしは faceIds が空
+  facesAnalyzed: boolean;                           // 人物の分類を調べた。false なら groups・unclassified・faces は空
+  undoableMoves: number;                            // faces_cleanup_undo で戻せる、直前の移動の枚数
+  similar: {                                        // 類似画像を調べていなければ null
+    level: "near" | "similar";                      // 解析の直後は "near"
+    groups: { imageIds: number[]; keepId: number; identical: number[][] }[];  // 2 枚以上の組。枚数の多い順。keepId は残すおすすめ(画質の判定ではない)。identical は中身が同じファイルの集まり
+  } | null;
+  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean }[];  // name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒
   faces: { id: number; imageId: number; bbox: [number, number, number, number] }[];  // 元の画像の px(左・上・右・下)
   failed: { name: string; error: string }[];
 };
@@ -437,10 +454,14 @@ type FacesResult = {
 
 - 画像の `width`・`height` は、EXIF の向きを反映した後の値。
 - `name` が `null` のグループの名前(`人物01` など)は、`number` からフロントが作る。名前は 1〜60 文字で、大文字・小文字だけ違う名前の重複と、`_未分類`・`_顔なし` は使えない。
+- 整理した画像は `images[].removed` が `true` になり、`groups`・`unclassified` の顔と `similar.groups` から除かれる(1 枚以下の組は消える)。`images`・`faces` は番号で引くため、要素は残る。
+- 整理のコマンドは、類似画像を調べた結果だけで使える。組の画像のすべてを指定した場合と、組にない画像を指定した場合は、何も変えずに `VALIDATION`(`details.field = "imageIds"`)。実行の直前に、解析の後で変わったファイルと、組の残りが無くなった画像を除き、`skipped` で返す。
+- 整理中の `faces:` の修正・分け直し・整理・解析の開始は `VALIDATION`(`details.field = "analysis"`)。進み具合は `faces://cleanup`(`{ runId; done; total }`)。
+- 顔のモデルと Visual C++ ランタイムの確認は、`faces_analyze` の `faces` が `true` の場合だけ行う。
 - 同じ `strictness` での `faces_regroup` は、手での修正を残す。
 - `faces_image_preview` は、解析の後に変わった・削除されたファイルを `VALIDATION` にする。
 - イベント: `faces://progress`(`FacesProgress`。間引いて送る)・`faces://finished`(`FacesFinished`)・`faces://model`(`FacesModelProgress`)。破棄した解析のイベントは送らない。
-- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
+- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId" | "kinds" | "imageIds" | "cleanupDir"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
 - ログアウトすると、解析を止めて結果を破棄する。
 - `faces_assign` は 1 つのトランザクションで行い、実行の時点で未分類の画像だけを移す。成功すると、プロジェクトごとに `image://moved`、続けて `project://changed` を送る。取り消し(`projectId: null`)も同じ。
 - 振り分けた結果は、取り消すまで、再実行・分け直し・修正を `VALIDATION`(`details.field = "analysis"`)にする。

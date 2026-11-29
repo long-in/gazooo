@@ -10,10 +10,12 @@ use crate::AppPaths;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::services::events::TauriSink;
+use crate::services::faces::cleanup::{CleanupOutcome, CleanupProgress};
 use crate::services::faces::gallery::{GroupPlan, Order, UndoOutcome};
 use crate::services::faces::review::MoveTarget;
+use crate::services::faces::similar::Level;
 use crate::services::faces::{
-    AssignPreview, FaceEvents, FacesService, Finished, InputView, ModelProgress, Progress,
+    AssignPreview, FaceEvents, FacesService, Finished, InputView, Kinds, ModelProgress, Progress,
     ResultView, Status,
 };
 use crate::services::settings;
@@ -31,6 +33,9 @@ impl FaceEvents for TauriFaceEvents {
     }
     fn model(&self, p: &ModelProgress) {
         let _ = self.0.emit("faces://model", p);
+    }
+    fn cleanup(&self, p: &CleanupProgress) {
+        let _ = self.0.emit("faces://cleanup", p);
     }
 }
 
@@ -74,8 +79,34 @@ pub async fn faces_pick_input_dir(app: AppHandle, svc: Svc<'_>) -> AppResult<Opt
 }
 
 #[tauri::command]
-pub async fn faces_analyze(app: AppHandle, svc: Svc<'_>) -> AppResult<String> {
-    svc.start(Arc::new(TauriFaceEvents(app)))
+pub async fn faces_analyze(
+    app: AppHandle,
+    svc: Svc<'_>,
+    faces: bool,
+    similar: bool,
+) -> AppResult<String> {
+    svc.start(Kinds { faces, similar }, Arc::new(TauriFaceEvents(app)))
+}
+
+/// 類似画像を、解析し直さずに分け直す。
+#[tauri::command]
+pub async fn faces_similar_regroup(
+    svc: Svc<'_>,
+    run_id: String,
+    level: Level,
+) -> AppResult<ResultView> {
+    let service = Arc::clone(&svc);
+    blocking(move || service.regroup_similar(&run_id, level)).await
+}
+
+/// 類似画像の一覧に出す縮小画像(JPEG のバイト列)。
+#[tauri::command]
+pub async fn faces_image_thumbnail(
+    svc: Svc<'_>,
+    run_id: String,
+    image_id: u32,
+) -> AppResult<Response> {
+    svc.image_thumbnail(&run_id, image_id).map(Response::new)
 }
 
 #[tauri::command]
@@ -142,11 +173,63 @@ pub async fn faces_image_preview(
     svc: Svc<'_>,
     run_id: String,
     image_id: u32,
+    full: Option<bool>,
 ) -> AppResult<Response> {
     let service = Arc::clone(&svc);
-    blocking(move || service.preview(&run_id, image_id))
+    blocking(move || service.preview(&run_id, image_id, full.unwrap_or(false)))
         .await
         .map(Response::new)
+}
+
+/// 類似画像の移動先を選ぶ。キャンセルなら `None`。
+#[tauri::command]
+pub async fn faces_pick_cleanup_dir(
+    app: AppHandle,
+    svc: Svc<'_>,
+    run_id: String,
+) -> AppResult<Option<String>> {
+    let service = Arc::clone(&svc);
+    blocking(move || {
+        let Some(dir) = app.dialog().file().blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let dir = dir
+            .into_path()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        service.set_cleanup_dir(&run_id, dir).map(Some)
+    })
+    .await
+}
+
+/// 選んだ類似画像を、OS のゴミ箱へ移す。
+#[tauri::command]
+pub async fn faces_cleanup_trash(
+    app: AppHandle,
+    svc: Svc<'_>,
+    run_id: String,
+    image_ids: Vec<u32>,
+) -> AppResult<CleanupOutcome> {
+    let service = Arc::clone(&svc);
+    blocking(move || service.cleanup_trash(&run_id, &image_ids, &TauriFaceEvents(app))).await
+}
+
+/// 選んだ類似画像を、選んであるフォルダへ移動する。
+#[tauri::command]
+pub async fn faces_cleanup_move(
+    app: AppHandle,
+    svc: Svc<'_>,
+    run_id: String,
+    image_ids: Vec<u32>,
+) -> AppResult<CleanupOutcome> {
+    let service = Arc::clone(&svc);
+    blocking(move || service.cleanup_move(&run_id, &image_ids, &TauriFaceEvents(app))).await
+}
+
+/// 直前の移動を元に戻す。
+#[tauri::command]
+pub async fn faces_cleanup_undo(svc: Svc<'_>, run_id: String) -> AppResult<CleanupOutcome> {
+    let service = Arc::clone(&svc);
+    blocking(move || service.cleanup_undo(&run_id)).await
 }
 
 /// ギャラリーの未分類の画像を、解析の対象にする。
