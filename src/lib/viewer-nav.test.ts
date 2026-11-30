@@ -42,6 +42,8 @@ describe("viewerKeyAction", () => {
     expect(viewerKeyAction({ key: "ArrowLeft" })).toBe("prev");
     expect(viewerKeyAction({ key: "f" })).toBe("favorite");
     expect(viewerKeyAction({ key: "Delete" })).toBe("delete");
+    expect(viewerKeyAction({ key: "s" })).toBe("slideshow");
+    expect(viewerKeyAction({ key: "s", ctrlKey: true }, false)).toBeNull();
     expect(viewerKeyAction({ key: "x" })).toBeNull();
   });
   it("ignores IME composition and modified keys", () => {
