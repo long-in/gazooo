@@ -26,7 +26,7 @@ export function pickAfterRemoval(before: string[], after: string[], current: str
 }
 
 /** キー入力をビューアの操作に対応づける。対象外・無効な状況は null。 */
-export type ViewerKeyAction = ViewerMove | "open" | "favorite" | "favoriteOn" | "favoriteOff" | "delete";
+export type ViewerKeyAction = ViewerMove | "open" | "favorite" | "favoriteOn" | "favoriteOff" | "delete" | "slideshow";
 
 /**
  * 修飾キー付きのショートカット(docs/37 §10)。macOS は ⌘ のみ、それ以外は Ctrl のみを受け付ける。
@@ -79,6 +79,9 @@ export function viewerKeyAction(
     case "f":
     case "F":
       return "favorite";
+    case "s":
+    case "S":
+      return "slideshow";
     case "Delete":
       return "delete";
     default:

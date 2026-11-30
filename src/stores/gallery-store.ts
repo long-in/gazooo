@@ -104,7 +104,7 @@ export const useGalleryStore = create<GalleryState>((set, get) => ({
     const { nextCursor, loading, query, favoritesOnly, scope } = get();
     if (!nextCursor || loading) return;
     const gen = generation;
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const page = await imageList({ query, favoritesOnly, scope, cursor: nextCursor, limit: PAGE_SIZE });
       if (gen !== generation) return;

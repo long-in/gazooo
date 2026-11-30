@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import type { Criteria } from "@/lib/faces/recommend";
+import type { SlideshowSettings } from "@/lib/slideshow";
 import { type Density, defaultUiState, type GenerateMode, parseUiState, type UiState } from "@/lib/ui-state";
 
 import { useSettingsStore } from "./settings-store";
@@ -20,17 +21,18 @@ interface UiStoreState extends UiState {
   setCurrentProjectId: (id: string | null) => void;
   setGalleryScope: (scope: string) => void;
   setSimilarCriteria: (criteria: Criteria) => void;
+  setSlideshow: (patch: Partial<SlideshowSettings>) => void;
 }
 
 function scheduleSave(get: () => UiStoreState) {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
-    const { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria } = get();
+    const { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria, slideshow } = get();
     // 保存に失敗しても画面は動く(次の変更でやり直す)
     void useSettingsStore
       .getState()
       .update({
-        uiState: { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria },
+        uiState: { density, generateMode, panels, widths, currentProjectId, galleryScope, similarCriteria, slideshow },
       })
       .catch(() => {});
   }, SAVE_DELAY_MS);
@@ -66,6 +68,10 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
   },
   setSimilarCriteria: (similarCriteria) => {
     set({ similarCriteria });
+    scheduleSave(get);
+  },
+  setSlideshow: (patch) => {
+    set((s) => ({ slideshow: { ...s.slideshow, ...patch } }));
     scheduleSave(get);
   },
 }));

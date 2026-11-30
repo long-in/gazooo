@@ -109,6 +109,8 @@ export function GalleryView() {
     }
   }
 
+  const onViewerLoadMore = useCallback(() => void loadMore(), [loadMore]);
+
   const ids = [...selected];
   const filtered = text.trim() !== "" || favoritesOnly;
   // 全プロジェクトを横断して見ているときだけ、画像の所属をチップで示す(docs/40 §5.2)
@@ -230,8 +232,9 @@ export function GalleryView() {
           selectedId={viewerId}
           hasMore={hasMore}
           loading={loading}
+          loadError={error}
           onSelect={setViewerId}
-          onLoadMore={() => void loadMore()}
+          onLoadMore={onViewerLoadMore}
           onOpen={open}
           onToggleFavorite={(img) => void bulk(() => setFavorite(img.id, !img.isFavorite))}
           onSetFavorite={(img, value) => void bulk(() => setFavorite(img.id, value))}

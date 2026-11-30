@@ -1,6 +1,7 @@
 /** 画面の状態(パネルの開閉・幅・表示の密度。docs/29 §6)。`settings.uiState` に JSON で保存する。 */
 
 import { type Criteria, defaultCriteria, parseCriteria } from "@/lib/faces/recommend";
+import { defaultSlideshow, parseSlideshow, type SlideshowSettings } from "@/lib/slideshow";
 
 export type Density = "compact" | "comfortable";
 
@@ -20,6 +21,8 @@ export interface UiState {
   galleryScope: string;
   /** 類似画像のおすすめの基準(docs/57 §13.8)。 */
   similarCriteria: Criteria;
+  /** ギャラリーのスライドショーの再生の設定(docs/37 §11.3)。 */
+  slideshow: SlideshowSettings;
 }
 
 export const defaultUiState: UiState = {
@@ -30,6 +33,7 @@ export const defaultUiState: UiState = {
   currentProjectId: null,
   galleryScope: "all",
   similarCriteria: defaultCriteria,
+  slideshow: defaultSlideshow,
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -54,6 +58,7 @@ export function parseUiState(raw: unknown): UiState {
     // 形式の検証は復元側(`decodeEntry`)が行う。文字列以外は既定に戻す
     galleryScope: typeof raw.galleryScope === "string" ? raw.galleryScope : "all",
     similarCriteria: parseCriteria(raw.similarCriteria),
+    slideshow: parseSlideshow(raw.slideshow),
   };
 }
 
