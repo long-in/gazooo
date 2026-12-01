@@ -389,7 +389,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// フォルダを再帰的に辿り、ファイルを集める(隠しフォルダ・シンボリックリンクは辿らない。§3.3)。
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, limit: usize) {
+pub(crate) fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, limit: usize) {
     if depth > MAX_DEPTH || out.len() >= limit {
         return;
     }
@@ -424,7 +424,7 @@ fn has_alpha(img: &DynamicImage) -> bool {
 }
 
 /// 画像を読み込む。EXIF の向きをピクセルへ反映する(§4.3)。
-fn decode(path: &Path) -> Result<DynamicImage, String> {
+pub(crate) fn decode(path: &Path) -> Result<DynamicImage, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("ファイルを読めません: {e}"))?;
     let mut head = [0u8; 64];
     let n = std::io::Read::read(&mut file, &mut head)

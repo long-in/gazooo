@@ -2,13 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import { defaultParams, restoreParams, switchKind } from "./defaults";
 import {
+  canMoveReferenceImage,
   defaultReference,
   estimateOutputSize,
   imageTag,
   insertImageTag,
   MAX_REFERENCE_IMAGES,
+  MAX_REFERENCE_TARGETS,
+  referenceJobs,
   referenceReady,
+  type ReferenceState,
+  referenceTargets,
   sizeOf,
+  withReferenceTargetRemoved,
+  withReferenceTargetsAdded,
   supportsReference,
   withReferenceEnabled,
   withReferenceImageAdded,
@@ -77,6 +84,60 @@ describe("reference images", () => {
     p = withReferenceEnabled(p, true);
     p = withReferenceResolution(p, 1536);
     expect(p.reference).toEqual({ enabled: true, images: ["inputs/a.png"], resolution: 1536 });
+  });
+});
+
+describe("multiple <image1> targets", () => {
+  const img = (name: string) => ({ path: `inputs/${name}.png`, width: 896, height: 1184 });
+  const state = (...names: string[]) =>
+    withReferenceTargetsAdded({ params: qwen(), extraTargets: [] }, names.map(img));
+  const paths = (...names: string[]) => names.map((n) => img(n).path);
+
+  it("puts the first target into reference.images and the rest into extras, skipping duplicates", () => {
+    const s = state("a", "b", "c", "b");
+    expect(s.params.reference?.images).toEqual(paths("a"));
+    expect(s.extraTargets).toEqual(paths("b", "c"));
+    expect(referenceTargets(s.params.reference, s.extraTargets)).toEqual(paths("a", "b", "c"));
+    expect([s.params.width, s.params.height]).toEqual([896, 1216]);
+    expect(s.dropped).toBe(0);
+    expect(referenceTargets(undefined, [])).toEqual([]);
+  });
+
+  it("limits the targets and reports how many were not added", () => {
+    const s = state(...Array.from({ length: MAX_REFERENCE_TARGETS + 3 }, (_, i) => `t${i}`));
+    expect(referenceTargets(s.params.reference, s.extraTargets)).toHaveLength(MAX_REFERENCE_TARGETS);
+    expect(s.dropped).toBe(3);
+  });
+
+  it("promotes the next target, not <image2>, when the first target is removed", () => {
+    let s: ReferenceState = state("a", "b", "c");
+    s = { ...s, params: add(s.params, img("shared").path) };
+    s = withReferenceTargetRemoved(s, 0);
+    expect(s.params.reference?.images).toEqual(paths("b", "shared"));
+    expect(s.extraTargets).toEqual(paths("c"));
+    s = withReferenceTargetRemoved(s, 1);
+    expect(s.extraTargets).toEqual([]);
+    // 最後の 1 枚を外すと、従来どおり <image2> が繰り上がる
+    s = withReferenceTargetRemoved(s, 0);
+    expect(s.params.reference?.images).toEqual(paths("shared"));
+  });
+
+  it("allows swapping with <image1> only while there is a single target", () => {
+    expect(canMoveReferenceImage(3, 0, 1, -1)).toBe(true);
+    expect(canMoveReferenceImage(3, 2, 1, -1)).toBe(false);
+    expect(canMoveReferenceImage(3, 2, 1, 1)).toBe(true);
+    expect(canMoveReferenceImage(3, 2, 2, 1)).toBe(false);
+  });
+
+  it("makes one job per target, keeping the shared images and every other setting", () => {
+    const s = state("a", "b");
+    const params = withReferenceEnabled(add(s.params, img("shared").path), true);
+    const jobs = referenceJobs(params, s.extraTargets);
+    expect(jobs.map((j) => j.reference?.images)).toEqual([paths("a", "shared"), paths("b", "shared")]);
+    expect(jobs[0]).toEqual(params); // 1 枚目のジョブはフォームの内容そのもの
+    expect({ ...jobs[1], reference: params.reference }).toEqual(params);
+    expect(referenceJobs(withReferenceEnabled(params, false), s.extraTargets)).toEqual([]);
+    expect(referenceJobs(withReferenceEnabled(qwen(), true), [])).toEqual([]);
   });
 });
 

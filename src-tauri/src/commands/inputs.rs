@@ -1,10 +1,12 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
-use crate::services::inputs::{InputImage, InputService};
+use crate::services::inputs::{DropImport, InputImage, InputService};
 
 /// ファイル選択ダイアログを **Rust 側** で開き、選ばれた PNG / JPEG / WebP / HEIC を参照画像として取り込む。
 /// パスをフロントエンドから受け取らない(WebView から任意ファイルを読ませないため)。
@@ -57,8 +59,55 @@ pub async fn input_image_pick_many(
     Ok(out)
 }
 
-/// `input_image_pick_many` で一度に取り込む枚数の上限(docs/42 Q-348)。
-const MAX_PICK_MANY: usize = 50;
+/// `input_image_pick_many` で一度に取り込む枚数の上限(docs/54 §8)。
+const MAX_PICK_MANY: usize = 100;
+
+/// 生成ページに画像の指定欄がある間だけ、ファイルのドロップを受け付ける(docs/55)。
+#[tauri::command]
+pub async fn input_image_set_drop_accepting(
+    inputs: State<'_, Arc<InputService>>,
+    on: bool,
+) -> AppResult<()> {
+    inputs.drops.set_accepting(on);
+    Ok(())
+}
+
+/// `input://drop` で知らせたドロップを取り込む。パスはフロントエンドから受け取らない。
+#[tauri::command]
+pub async fn input_image_import_drop(
+    inputs: State<'_, Arc<InputService>>,
+    drop_id: String,
+    max: usize,
+) -> AppResult<DropImport> {
+    inputs.import_drop(&drop_id, max).await
+}
+
+/// ドラッグ中の座標を知らせる(欄の強調用。座標は物理ピクセル)。`position` が `None` なら外へ出た。
+pub fn handle_drag(app: &AppHandle, position: Option<(f64, f64)>) {
+    if !accepting(app) {
+        return;
+    }
+    let (phase, (x, y)) = match position {
+        Some(p) => ("over", p),
+        None => ("leave", (0.0, 0.0)),
+    };
+    let _ = app.emit("input://drag", json!({ "phase": phase, "x": x, "y": y }));
+}
+
+/// ドロップされたパスを一時保持し、`dropId` と座標だけを知らせる(ウィンドウイベントから呼ぶ)。
+pub fn handle_drop(app: &AppHandle, paths: Vec<PathBuf>, (x, y): (f64, f64)) {
+    let Some(inputs) = app.try_state::<Arc<InputService>>() else {
+        return;
+    };
+    if let Some(drop_id) = inputs.drops.hold(paths) {
+        let _ = app.emit("input://drop", json!({ "dropId": drop_id, "x": x, "y": y }));
+    }
+}
+
+fn accepting(app: &AppHandle) -> bool {
+    app.try_state::<Arc<InputService>>()
+        .is_some_and(|inputs| inputs.drops.accepting())
+}
 
 /// ギャラリーの画像を参照画像として取り込む。
 #[tauri::command]

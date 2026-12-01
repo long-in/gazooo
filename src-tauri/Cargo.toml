@@ -1,12 +1,12 @@
 [package]
 name = "gazooo"
-version = "0.1.0"
+version = "0.3.0"
 description = "Local image generation desktop app"
 authors = ["gazooo"]
 license = ""
 repository = ""
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [lib]
 name = "gazooo_lib"
@@ -37,6 +37,8 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 webp = { version = "=0.3.1", default-features = false }
 zune-heic = "=0.5.0"
+# 顔の分類(docs/53)。CPU で実行する。ONNX Runtime は組み込まず、使うときに取得した DLL を読み込む
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 trash = "=5.4.0"
 sha2 = "=0.10.9"
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
@@ -45,3 +47,10 @@ zip = { version = "=9.7.3", default-features = false, features = ["deflate"] }
 tar = "=0.4.46"
 flate2 = "=1.1.11"
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc"] }
+
+# Visual C++ ランタイムの版の確認(docs/53 §13.4)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+# ゴミ箱に入らないファイルを削除しないための確認(docs/57 §12)。版は trash が使うものと同じ
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "=0.62.2"

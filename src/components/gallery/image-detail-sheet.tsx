@@ -127,6 +127,10 @@ export function ImageDetailSheet({ id, onClose, stay = false }: { id: string | n
                   <ImagePlus />
                   {t("gallery.useAsQwenReference")}
                 </Button>
+                <Button type="button" variant="outline" onClick={() => void actions.setAsQwenReferenceTarget(image)}>
+                  <ImagePlus />
+                  {t("gallery.useAsQwenReferenceTarget")}
+                </Button>
                 <Button type="button" variant="outline" onClick={() => void actions.setAsFaceSwapTarget(image)}>
                   <ImagePlus />
                   {t("gallery.useAsFaceSwapTarget")}

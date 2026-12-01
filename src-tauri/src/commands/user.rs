@@ -9,8 +9,10 @@ use crate::AppPaths;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::services::assistant::AssistantService;
+use crate::services::faces::FacesService;
 use crate::services::images::ImageService;
 use crate::services::jobs::JobService;
+use crate::services::project_export::ProjectExportService;
 use crate::services::settings;
 use crate::services::users::{AuthKind, DeleteResult, UserService, UserSummary};
 
@@ -24,6 +26,12 @@ pub async fn user_list(users: Users<'_>) -> AppResult<Vec<UserSummary>> {
 #[tauri::command]
 pub async fn user_current(users: Users<'_>) -> AppResult<Option<UserSummary>> {
     users.current().await
+}
+
+/// 削除で一緒に消える、全体の保存先の中の画像フォルダ。
+#[tauri::command]
+pub async fn user_delete_preview(users: Users<'_>, id: String) -> AppResult<Option<String>> {
+    users.delete_preview(id).await
 }
 
 #[tauri::command]
@@ -48,10 +56,13 @@ pub async fn user_login(
     let paths = app.state::<AppPaths>();
     let s = db.call(|c| settings::load(c)).await?;
     let dir = paths.resolve_images_dir(&s);
-    std::fs::create_dir_all(&dir)?;
-    app.asset_protocol_scope()
-        .allow_directory(&dir, true)
-        .map_err(|e| AppError::internal(e.to_string()))?;
+    // 保存先のドライブが外れていてもログインは続ける(全体の保存先だと全員が入れず、直せなくなるため)
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(error = %e, "image folder is not available");
+    }
+    if let Err(e) = app.asset_protocol_scope().allow_directory(&dir, true) {
+        tracing::warn!(error = %e, "failed to allow the image folder");
+    }
     // 前回の実行中ジョブを失敗扱いにしてから、そのユーザーの待機中ジョブを再開する
     if let Err(e) = jobs.recover().await {
         tracing::error!(error = %e, "job recovery failed");
@@ -74,6 +85,8 @@ pub async fn user_logout(
     users: Users<'_>,
     jobs: State<'_, Arc<JobService>>,
     assistant: State<'_, Arc<AssistantService>>,
+    faces: State<'_, Arc<FacesService>>,
+    exports: State<'_, Arc<ProjectExportService>>,
     cancel_jobs: Option<bool>,
 ) -> AppResult<()> {
     if !users.is_logged_in() {
@@ -90,6 +103,10 @@ pub async fn user_logout(
     }
     // 相談・翻訳のストリームは、次のユーザーの DB に書かないよう先に止める
     assistant.cancel_all();
+    // 顔の解析と結果は、次のユーザーに引き継がない(docs/53 §7)
+    faces.discard();
+    // 切り替え前のユーザーの画像を書き出し続けない(docs/56 §4.4)
+    exports.cancel(None);
     users.logout()
 }
 

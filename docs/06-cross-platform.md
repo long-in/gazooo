@@ -53,6 +53,13 @@ macOS Intel(x86_64)は MVP では非対象(ビルド自体は可能にしてお�
 | `npm run lint` / `npm test` | ESLint・Vitest |
 | `cargo test` / `cargo clippy` | `src-tauri/` で実行 |
 
+### 顔の分類(53)の条件
+
+- ビルドには Rust 1.92 以上が必要(`ort =2.0.0-rc.15` の条件。固定しているツールチェーンは満たす)。
+- ONNX Runtime は **本体に組み込まず、インストーラにも含めない**(`ort` の `load-dynamic`)。顔の分類を使うときに、Microsoft の NuGet パッケージから取得する(53 §13.4)。ビルド時の取得はない。
+- **Windows で顔の分類を使うには、Visual C++ 再頒布可能パッケージ(x64)14.44 以上が必要**。同梱せず、足りなければアプリが導入を案内する。ほかの機能には影響しない。版の確認に `windows-sys` を使う。
+- 推論は CPU で行う。macOS のビルドと実行は未確認。
+
 ## 4. Tauri 設定の要点(`tauri.conf.json`)
 
 - `build.frontendDist: "../out"`、`build.devUrl: "http://localhost:3000"`
@@ -106,3 +113,7 @@ macOS 15(Sequoia)以降は、警告を右クリック →「開く」では回�
 | 言語 | 日本語・英語 | – |
 | アンインストール | 設定 → アプリ。**ユーザーデータ(`%APPDATA%\dev.gazooo.desktop` の DB・画像)は残る** | `.app` を削除。データ(`~/Library/Application Support/dev.gazooo.desktop`)は残る |
 | アイコン | 原画は `assets/icon.svg`(山の写真フレーム+生成の星)。更新時は `npm run tauri -- icon assets/icon.svg` で再生成し、不要な `android/` `ios/` `64x64.png` は削除する。`src/app/favicon.ico` は `icon.ico` と同一にする | 同左 |
+
+## ファイルのドロップ座標(v0.55、設計: 55)
+
+画像指定欄へのドロップは、Tauri の `DragDrop` イベントの座標を「WebView 内の物理ピクセル」とみなし、`devicePixelRatio` で割って欄を判定する。この基準は OS で違うという報告があり、**Windows・macOS とも実機では未確認**(09 §3.6.4)。ずれる OS があれば、Rust 側で OS ごとに補正する。

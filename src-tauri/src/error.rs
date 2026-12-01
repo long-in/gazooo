@@ -31,6 +31,9 @@ pub enum AppError {
     PresetNotFound(String),
     #[error("プロジェクトが見つかりません: {0}")]
     ProjectNotFound(String),
+    /// 確認時より削除対象が増えている(docs/49 §4)。何も削除しない。
+    #[error("確認後に削除対象の画像が増えました。もう一度確認してください")]
+    StaleCount,
     /// AI サポート(docs/11)。`code` は `ASSISTANT_*`。
     #[error("{message}")]
     Assistant { code: &'static str, message: String },
@@ -51,6 +54,9 @@ pub enum AppError {
     /// バックアップ(docs/35)。`code` は `BACKUP_*`。
     #[error("{message}")]
     Backup { code: &'static str, message: String },
+    /// 保存先のデータ移行(docs/51)。`code` は `STORAGE_*`。
+    #[error("{message}")]
+    Migration { code: &'static str, message: String },
     /// ユーザー機能(docs/36)。`code` は `AUTH_*` / `USER_*`。`details` に `retryAfterMs` などを入れる。
     #[error("{message}")]
     User {
@@ -110,6 +116,13 @@ impl AppError {
         }
     }
 
+    pub fn migration(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Migration {
+            code,
+            message: message.into(),
+        }
+    }
+
     pub fn engine_proc(code: &'static str, message: impl Into<String>) -> Self {
         Self::EngineProc {
             code,
@@ -157,10 +170,12 @@ impl AppError {
             Self::ImageNotFound(_) => "IMAGE_NOT_FOUND",
             Self::PresetNotFound(_) => "PRESET_NOT_FOUND",
             Self::ProjectNotFound(_) => "PROJECT_NOT_FOUND",
+            Self::StaleCount => "STALE_COUNT",
             Self::Assistant { code, .. } => code,
             Self::Models { code, .. } => code,
             Self::EngineProc { code, .. } => code,
             Self::Backup { code, .. } => code,
+            Self::Migration { code, .. } => code,
             Self::User { code, .. } => code,
             Self::NotLoggedIn => "NOT_LOGGED_IN",
             Self::Db(_) => "DB_ERROR",

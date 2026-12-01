@@ -84,6 +84,88 @@ export function withReferenceImageMoved(params: GenerationParams, index: number,
   return { ...params, reference: { ...current, images } };
 }
 
+/** `<image1>` に指定できる画像の上限(docs/54 §8)。 */
+export const MAX_REFERENCE_TARGETS = 100;
+
+/** フォームの参照画像の状態。`extraTargets` は 2 枚目以降の `<image1>`(docs/54 §3.1)。 */
+export interface ReferenceState {
+  params: GenerationParams;
+  extraTargets: string[];
+}
+
+/** `<image1>` にする画像の一覧(並び順 = 投入順)。 */
+export function referenceTargets(r: ReferenceParams | undefined, extraTargets: string[]): string[] {
+  const first = r?.images[0];
+  return first ? [first, ...extraTargets] : [];
+}
+
+/**
+ * `<image1>` の末尾に足す。1 枚も無いときの最初の画像は `reference.images[0]` になる。
+ * すでに参照画像にある画像は無視する。上限を超えて取り込めなかった枚数を `dropped` で返す。
+ */
+export function withReferenceTargetsAdded(
+  state: ReferenceState,
+  added: { path: string; width: number; height: number }[],
+): ReferenceState & { dropped: number } {
+  let { params, extraTargets } = state;
+  let dropped = 0;
+  for (const img of added) {
+    const images = params.reference?.images ?? [];
+    if (images.includes(img.path) || extraTargets.includes(img.path)) continue;
+    if (images.length === 0) {
+      params = withReferenceImageAdded(params, img.path, img.width, img.height);
+    } else if (1 + extraTargets.length < MAX_REFERENCE_TARGETS) {
+      extraTargets = [...extraTargets, img.path];
+    } else {
+      dropped += 1;
+    }
+  }
+  return { params, extraTargets, dropped };
+}
+
+/**
+ * `reference.images` の `index` 番目を外す。先頭を外すとき、ほかの `<image1>` があれば次の 1 枚を先頭にする
+ * (`<image2>` は繰り上げない)。無ければ後ろの画像が繰り上がる。
+ */
+export function withReferenceSlotRemoved(state: ReferenceState, index: number): ReferenceState {
+  const { params, extraTargets } = state;
+  const current = params.reference;
+  if (index === 0 && current && current.images.length > 0 && extraTargets.length > 0) {
+    const [next, ...rest] = extraTargets;
+    return {
+      params: { ...params, reference: { ...current, images: [next, ...current.images.slice(1)] } },
+      extraTargets: rest,
+    };
+  }
+  return { params: withReferenceImageRemoved(params, index), extraTargets };
+}
+
+/** `<image1>` の一覧の `index` 番目を外す。 */
+export function withReferenceTargetRemoved(state: ReferenceState, index: number): ReferenceState {
+  if (index === 0) return withReferenceSlotRemoved(state, 0);
+  return { params: state.params, extraTargets: state.extraTargets.filter((_, i) => i !== index - 1) };
+}
+
+/** 並べ替えできるか。`<image1>` を複数指定している間は、`<image1>` との入れ替えはできない。 */
+export function canMoveReferenceImage(count: number, extraCount: number, index: number, delta: -1 | 1): boolean {
+  const to = index + delta;
+  if (index < 0 || index >= count || to < 0 || to >= count) return false;
+  return extraCount === 0 || (index > 0 && to > 0);
+}
+
+/**
+ * `<image1>` の画像ごとのジョブのパラメータ(docs/54 §3.2)。違うのは `reference.images[0]` だけ。
+ * 無効のとき、または画像が無いときは空。
+ */
+export function referenceJobs(params: GenerationParams, extraTargets: string[]): GenerationParams[] {
+  const r = params.reference;
+  if (!r?.enabled) return [];
+  return referenceTargets(r, extraTargets).map((target) => ({
+    ...params,
+    reference: { ...r, images: [target, ...r.images.slice(1)] },
+  }));
+}
+
 /** 参照画像の大きさを変える。 */
 export function withReferenceResolution(params: GenerationParams, resolution: number): GenerationParams {
   return { ...params, reference: { ...(params.reference ?? defaultReference()), resolution } };

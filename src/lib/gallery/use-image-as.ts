@@ -6,7 +6,7 @@ import { toast } from "sonner";
 
 import { supportsImg2img, supportsInpaint } from "@/lib/generation/defaults";
 import { supportsFaceSwap } from "@/lib/generation/face-swap";
-import { supportsReference } from "@/lib/generation/reference";
+import { MAX_REFERENCE_TARGETS, supportsReference } from "@/lib/generation/reference";
 import { useErrorMessage, useT } from "@/lib/i18n/use-t";
 import { toAppError } from "@/lib/tauri/errors";
 import { inputImageFromGallery } from "@/lib/tauri/inputs";
@@ -99,6 +99,27 @@ export function useImageActions(stay: boolean) {
       }
     }
 
+    /** Qwen-Image 2.1 の参照画像の `<image1>` に追加する(docs/54 §2)。種別が違うときは取り込むだけで、有効にはしない。 */
+    async function setAsQwenReferenceTarget(image: ImageItem) {
+      try {
+        const input = await inputImageFromGallery(image.id);
+        const form = useFormStore.getState();
+        if (form.addReferenceTargets([input]) > 0) {
+          toast.warning(t("generate.reference.targets.limit").replace("{max}", String(MAX_REFERENCE_TARGETS)));
+          return;
+        }
+        if (supportsReference(form.params.model.kind)) {
+          form.setReferenceEnabled(true);
+          toast.success(t("gallery.qwenReferenceTargetSet"));
+        } else {
+          toast.info(t("gallery.qwenReferenceOther"));
+        }
+        goGenerate();
+      } catch (e) {
+        fail(e);
+      }
+    }
+
     /** 顔の入れ替えの対象画像に追加する(docs/42 §6.2)。種別が違うときは取り込むだけで、有効にはしない。 */
     async function setAsFaceSwapTarget(image: ImageItem) {
       try {
@@ -168,6 +189,7 @@ export function useImageActions(stay: boolean) {
       setAsReference,
       setAsInpaint,
       setAsQwenReference,
+      setAsQwenReferenceTarget,
       setAsFaceSwapTarget,
       setAsFaceSwapFace,
       setAsImg2img,

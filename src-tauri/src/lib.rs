@@ -9,7 +9,7 @@ mod util;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::db::Db;
 use crate::services::assistant::AssistantService;
@@ -74,12 +74,29 @@ impl AppPaths {
         }
     }
 
+    /// ログイン中のユーザーの ID(作業スペースのフォルダ名)。
+    pub fn current_user_id(&self) -> Option<String> {
+        self.current_user_dir()
+            .and_then(|d| d.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+    }
+
+    /// ログイン中のユーザーが使う画像の場所(個別 → 全体 → 標準。docs/52 §4.1)。
     pub fn resolve_images_dir(&self, settings: &Settings) -> PathBuf {
-        settings
-            .images_dir
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_images_dir())
+        match &settings.images_dir {
+            Some(dir) => PathBuf::from(dir),
+            None => self.standard_images_dir(settings),
+        }
+    }
+
+    /// 個別設定がないときの画像の場所。
+    pub fn standard_images_dir(&self, settings: &Settings) -> PathBuf {
+        services::image_locations::location(
+            &self.data_dir,
+            self.current_user_id().as_deref(),
+            None,
+            settings.images_root.as_deref(),
+            settings.legacy_images_user.as_deref(),
+        )
     }
 }
 
@@ -88,10 +105,185 @@ struct LogGuard(#[allow(dead_code)] tracing_appender::non_blocking::WorkerGuard)
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let migrating = commands::storage::MigrationFlag::default();
+    let setup_flag = migrating.clone();
+    let gate = migrating.clone();
+    let handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
+        Box::new(tauri::generate_handler![
+            commands::user::user_list,
+            commands::user::user_current,
+            commands::user::user_create,
+            commands::user::user_login,
+            commands::user::user_logout,
+            commands::user::user_rename,
+            commands::user::user_set_color,
+            commands::user::user_delete,
+            commands::user::user_lock_set,
+            commands::user::user_lock_clear,
+            commands::settings::settings_get,
+            commands::settings::settings_update,
+            commands::settings::settings_scope_get,
+            commands::settings::settings_scope_set,
+            commands::settings::settings_scope_reset_global,
+            commands::user::user_delete_preview,
+            commands::debug::debug_status,
+            commands::debug::debug_set_enabled,
+            commands::debug::debug_export_logs,
+            commands::debug::debug_open_log_dir,
+            commands::debug::debug_clear_logs,
+            commands::backup::backup_estimate,
+            commands::backup::backup_export,
+            commands::backup::backup_inspect,
+            commands::backup::backup_orphans,
+            commands::backup::backup_restore,
+            commands::backup::backup_cancel,
+            commands::backup::backup_restart,
+            commands::engine::engine_status,
+            commands::engine::engine_list_models,
+            commands::engine::engine_reconnect,
+            commands::engine_process::engine_managed_get,
+            commands::engine_process::engine_managed_set,
+            commands::engine_process::engine_managed_suggest,
+            commands::engine_process::engine_process_start,
+            commands::engine_process::engine_process_stop,
+            commands::engine_process::engine_process_restart,
+            commands::engine_process::engine_process_logs,
+            commands::engine_install::engine_install_status,
+            commands::engine_install::engine_install_preflight,
+            commands::engine_install::engine_install_start,
+            commands::engine_install::engine_install_cancel,
+            commands::engine_install::engine_install_remove,
+            commands::engine_install::engine_install_logs,
+            commands::jobs::job_enqueue,
+            commands::jobs::job_list,
+            commands::jobs::job_cancel,
+            commands::jobs::job_reorder,
+            commands::jobs::job_retry,
+            commands::jobs::job_clear_finished,
+            commands::jobs::job_remove,
+            commands::jobs::queue_pause,
+            commands::jobs::queue_resume,
+            commands::jobs::queue_state,
+            commands::images::image_list,
+            commands::images::image_get,
+            commands::images::image_set_favorite,
+            commands::images::image_delete,
+            commands::images::image_count_non_favorite,
+            commands::images::image_delete_non_favorite,
+            commands::images::image_move,
+            commands::images::image_export,
+            commands::images::image_reveal,
+            commands::images::image_export_many,
+            commands::images::image_export_cancel,
+            commands::images::image_export_open_dir,
+            commands::convert::convert_settings_get,
+            commands::convert::convert_settings_update,
+            commands::convert::convert_pick_output_dir,
+            commands::convert::convert_pick_files,
+            commands::convert::convert_pick_folder,
+            commands::convert::convert_list,
+            commands::convert::convert_remove,
+            commands::convert::convert_clear,
+            commands::convert::convert_set_accepting,
+            commands::convert::convert_run,
+            commands::convert::convert_cancel,
+            commands::convert::convert_open_output_dir,
+            commands::faces::faces_status,
+            commands::faces::faces_model_download,
+            commands::faces::faces_model_cancel,
+            commands::faces::faces_pick_input_dir,
+            commands::faces::faces_analyze,
+            commands::faces::faces_similar_regroup,
+            commands::faces::faces_image_thumbnail,
+            commands::faces::faces_pick_cleanup_dir,
+            commands::faces::faces_cleanup_trash,
+            commands::faces::faces_cleanup_move,
+            commands::faces::faces_cleanup_cancel,
+            commands::faces::faces_cleanup_undo,
+            commands::faces::faces_cancel,
+            commands::faces::faces_discard,
+            commands::faces::faces_get_result,
+            commands::faces::faces_regroup,
+            commands::faces::faces_thumbnail,
+            commands::faces::faces_rename_group,
+            commands::faces::faces_merge_groups,
+            commands::faces::faces_move_faces,
+            commands::faces::faces_image_preview,
+            commands::faces::faces_use_gallery,
+            commands::faces::faces_preview_assign,
+            commands::faces::faces_assign,
+            commands::faces::faces_assign_undo,
+            commands::inputs::input_image_pick,
+            commands::inputs::input_image_pick_many,
+            commands::inputs::input_image_set_drop_accepting,
+            commands::inputs::input_image_import_drop,
+            commands::inputs::input_image_from_gallery,
+            commands::inputs::input_image_get,
+            commands::tagger::image_tag,
+            commands::inputs::mask_save,
+            commands::presets::preset_list,
+            commands::presets::preset_save,
+            commands::presets::preset_delete,
+            commands::projects::project_list,
+            commands::projects::project_get,
+            commands::projects::project_create,
+            commands::projects::project_update,
+            commands::projects::project_reorder,
+            commands::projects::project_delete,
+            commands::project_export::project_export_get_dir,
+            commands::project_export::project_export_pick_dir,
+            commands::project_export::project_export_start,
+            commands::project_export::project_export_cancel,
+            commands::project_export::project_export_open_dir,
+            commands::storage::storage_change_images_dir,
+            commands::assistant::assistant_status,
+            commands::assistant::assistant_set_key,
+            commands::assistant::assistant_clear_key,
+            commands::assistant::assistant_update,
+            commands::assistant::assistant_local_check,
+            commands::llm::llm_status,
+            commands::llm::llm_install,
+            commands::llm::llm_install_cancel,
+            commands::llm::llm_remove,
+            commands::llm::llm_start,
+            commands::llm::llm_stop,
+            commands::llm::llm_logs,
+            commands::llm::llm_update_settings,
+            commands::translate_mt::translate_mt_status,
+            commands::translate_mt::translate_mt_install,
+            commands::translate_mt::translate_mt_install_cancel,
+            commands::translate_mt::translate_mt_remove,
+            commands::translate_mt::translate_mt_license,
+            commands::assistant::assistant_prompt_get,
+            commands::assistant::assistant_prompt_set,
+            commands::assistant::assistant_prompt_reset,
+            commands::assistant::assistant_ask,
+            commands::assistant::assistant_cancel,
+            commands::assistant::assistant_conversation_list,
+            commands::assistant::assistant_conversation_get,
+            commands::assistant::assistant_conversation_delete,
+            commands::assistant::assistant_suggestion_applied,
+            commands::assistant::translate_status,
+            commands::assistant::translate_update,
+            commands::assistant::translate_run,
+            commands::assistant::translate_cancel,
+            commands::models::models_catalog,
+            commands::models::models_download_start,
+            commands::models::models_download_cancel,
+            commands::models::models_download_list,
+            commands::models::models_verify,
+            commands::models::models_set_dir,
+            commands::models::models_engine_dir_status,
+            commands::models::models_apply_dir_to_engine,
+            commands::storage::storage_migration_plan,
+            commands::storage::storage_migration_start,
+            commands::storage::storage_migration_cancel,
+            commands::storage::storage_migration_quit,
+        ]);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
             let log_dir = app.path().app_log_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -155,7 +347,16 @@ pub fn run() {
             )?;
             tauri::async_runtime::spawn(Arc::clone(&models).run_worker());
             app.manage(models);
-            let storage = StorageService::new(db.clone(), paths.clone(), Arc::new(OsTrash));
+            let storage = StorageService::new(db.clone(), paths.clone());
+            app.manage(setup_flag.clone());
+            app.manage(services::migration::MigrationService::new(
+                db.clone(),
+                paths.clone(),
+                Arc::new(OsTrash),
+                Arc::new(commands::storage::TauriMigrationHost(app.handle().clone())),
+                Arc::new(commands::storage::TauriMigrationSink(app.handle().clone())),
+                setup_flag.0.clone(),
+            ));
             app.manage(Arc::new(PresetService::new(db.clone())));
             app.manage(ProjectService::new(
                 db.clone(),
@@ -209,7 +410,15 @@ pub fn run() {
             ));
             app.manage(Arc::clone(&images));
             app.manage(services::convert::ConvertService::new());
+            app.manage(services::faces::FacesService::new(
+                paths.data_dir.join("models").join("face"),
+                Arc::new(OsTrash),
+            ));
             app.manage(commands::images::ExportJobs::default());
+            app.manage(services::project_export::ProjectExportService::new(
+                db.clone(),
+                paths.clone(),
+            ));
             // ComfyUI の起動管理(docs/15)。アプリが起動した子プロセスだけを管理し、終了時に停止する
             let engine_proc = EngineProcess::new(
                 Arc::new(TauriSink(app.handle().clone())),
@@ -250,146 +459,54 @@ pub fn run() {
             app.manage(paths);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::user::user_list,
-            commands::user::user_current,
-            commands::user::user_create,
-            commands::user::user_login,
-            commands::user::user_logout,
-            commands::user::user_rename,
-            commands::user::user_set_color,
-            commands::user::user_delete,
-            commands::user::user_lock_set,
-            commands::user::user_lock_clear,
-            commands::settings::settings_get,
-            commands::settings::settings_update,
-            commands::debug::debug_status,
-            commands::debug::debug_set_enabled,
-            commands::debug::debug_export_logs,
-            commands::debug::debug_open_log_dir,
-            commands::debug::debug_clear_logs,
-            commands::backup::backup_estimate,
-            commands::backup::backup_export,
-            commands::backup::backup_inspect,
-            commands::backup::backup_orphans,
-            commands::backup::backup_restore,
-            commands::backup::backup_cancel,
-            commands::backup::backup_restart,
-            commands::engine::engine_status,
-            commands::engine::engine_list_models,
-            commands::engine::engine_reconnect,
-            commands::engine_process::engine_managed_get,
-            commands::engine_process::engine_managed_set,
-            commands::engine_process::engine_managed_suggest,
-            commands::engine_process::engine_process_start,
-            commands::engine_process::engine_process_stop,
-            commands::engine_process::engine_process_restart,
-            commands::engine_process::engine_process_logs,
-            commands::engine_install::engine_install_status,
-            commands::engine_install::engine_install_preflight,
-            commands::engine_install::engine_install_start,
-            commands::engine_install::engine_install_cancel,
-            commands::engine_install::engine_install_remove,
-            commands::engine_install::engine_install_logs,
-            commands::jobs::job_enqueue,
-            commands::jobs::job_list,
-            commands::jobs::job_cancel,
-            commands::jobs::job_reorder,
-            commands::jobs::job_retry,
-            commands::jobs::job_clear_finished,
-            commands::jobs::job_remove,
-            commands::jobs::queue_pause,
-            commands::jobs::queue_resume,
-            commands::jobs::queue_state,
-            commands::images::image_list,
-            commands::images::image_get,
-            commands::images::image_set_favorite,
-            commands::images::image_delete,
-            commands::images::image_move,
-            commands::images::image_export,
-            commands::images::image_reveal,
-            commands::images::image_export_many,
-            commands::images::image_export_cancel,
-            commands::images::image_export_open_dir,
-            commands::convert::convert_settings_get,
-            commands::convert::convert_settings_update,
-            commands::convert::convert_pick_output_dir,
-            commands::convert::convert_pick_files,
-            commands::convert::convert_pick_folder,
-            commands::convert::convert_list,
-            commands::convert::convert_remove,
-            commands::convert::convert_clear,
-            commands::convert::convert_set_accepting,
-            commands::convert::convert_run,
-            commands::convert::convert_cancel,
-            commands::convert::convert_open_output_dir,
-            commands::inputs::input_image_pick,
-            commands::inputs::input_image_pick_many,
-            commands::inputs::input_image_from_gallery,
-            commands::inputs::input_image_get,
-            commands::tagger::image_tag,
-            commands::inputs::mask_save,
-            commands::presets::preset_list,
-            commands::presets::preset_save,
-            commands::presets::preset_delete,
-            commands::projects::project_list,
-            commands::projects::project_get,
-            commands::projects::project_create,
-            commands::projects::project_update,
-            commands::projects::project_reorder,
-            commands::projects::project_delete,
-            commands::storage::storage_change_images_dir,
-            commands::assistant::assistant_status,
-            commands::assistant::assistant_set_key,
-            commands::assistant::assistant_clear_key,
-            commands::assistant::assistant_update,
-            commands::assistant::assistant_local_check,
-            commands::llm::llm_status,
-            commands::llm::llm_install,
-            commands::llm::llm_install_cancel,
-            commands::llm::llm_remove,
-            commands::llm::llm_start,
-            commands::llm::llm_stop,
-            commands::llm::llm_logs,
-            commands::llm::llm_update_settings,
-            commands::translate_mt::translate_mt_status,
-            commands::translate_mt::translate_mt_install,
-            commands::translate_mt::translate_mt_install_cancel,
-            commands::translate_mt::translate_mt_remove,
-            commands::translate_mt::translate_mt_license,
-            commands::assistant::assistant_prompt_get,
-            commands::assistant::assistant_prompt_set,
-            commands::assistant::assistant_prompt_reset,
-            commands::assistant::assistant_ask,
-            commands::assistant::assistant_cancel,
-            commands::assistant::assistant_conversation_list,
-            commands::assistant::assistant_conversation_get,
-            commands::assistant::assistant_conversation_delete,
-            commands::assistant::assistant_suggestion_applied,
-            commands::assistant::translate_status,
-            commands::assistant::translate_update,
-            commands::assistant::translate_run,
-            commands::assistant::translate_cancel,
-            commands::models::models_catalog,
-            commands::models::models_download_start,
-            commands::models::models_download_cancel,
-            commands::models::models_download_list,
-            commands::models::models_verify,
-            commands::models::models_set_dir,
-            commands::models::models_engine_dir_status,
-            commands::models::models_apply_dir_to_engine,
-        ])
+        // 保存先のデータ移行中は、データを変える操作を入口で断る(docs/51 §5)
+        .invoke_handler(move |invoke| {
+            if gate.is_active()
+                && commands::storage::blocked_during_migration(invoke.message.command())
+            {
+                invoke.resolver.reject(
+                    serde_json::to_value(error::AppError::migration(
+                        "STORAGE_BUSY",
+                        "データの移行中は実行できません",
+                    ))
+                    .unwrap_or_default(),
+                );
+                return true;
+            }
+            handler(invoke)
+        })
         .on_window_event(|window, event| {
-            // 変換ページへのドラッグ&ドロップ(docs/43 §3.2。パスは Rust 側だけで扱う)
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if app
+                    .try_state::<commands::storage::MigrationFlag>()
+                    .is_some_and(|f| f.is_active())
+                {
+                    api.prevent_close();
+                    let _ = app.emit("storage://close-requested", ());
+                }
+            }
+            // 変換ページ(docs/43 §3.2)と、生成ページの画像の指定欄(docs/55)へのドラッグ&ドロップ。
+            // パスは Rust 側だけで扱う。受け付けている側だけが反応する
             if let tauri::WindowEvent::DragDrop(e) = event {
                 use tauri::DragDropEvent;
                 let app = window.app_handle();
                 match e {
-                    DragDropEvent::Enter { .. } => commands::convert::handle_drag_state(app, true),
-                    DragDropEvent::Leave => commands::convert::handle_drag_state(app, false),
-                    DragDropEvent::Drop { paths, .. } => {
+                    DragDropEvent::Enter { position, .. } => {
+                        commands::convert::handle_drag_state(app, true);
+                        commands::inputs::handle_drag(app, Some((position.x, position.y)));
+                    }
+                    DragDropEvent::Over { position } => {
+                        commands::inputs::handle_drag(app, Some((position.x, position.y)));
+                    }
+                    DragDropEvent::Leave => {
+                        commands::convert::handle_drag_state(app, false);
+                        commands::inputs::handle_drag(app, None);
+                    }
+                    DragDropEvent::Drop { paths, position } => {
                         commands::convert::handle_drag_state(app, false);
                         commands::convert::handle_drop(app, paths.clone());
+                        commands::inputs::handle_drop(app, paths.clone(), (position.x, position.y));
                     }
                     _ => {}
                 }
@@ -398,6 +515,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // macOS の ⌘Q などウィンドウを閉じない終了も、移行中は確認する
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = &event
+                && app
+                    .try_state::<commands::storage::MigrationFlag>()
+                    .is_some_and(|f| f.is_active())
+            {
+                api.prevent_exit();
+                let _ = app.emit("storage://close-requested", ());
+            }
             // アプリが起動した ComfyUI は、終了時に確実に止める(異常終了時は Job Object / プロセスグループが止める)
             if let tauri::RunEvent::Exit = event
                 && let Some(llm) = app.try_state::<Arc<services::llm::LlmService>>()

@@ -10,10 +10,12 @@ import type {
   ConvertProgress,
 } from "./convert";
 import type { EngineStatus } from "./engine";
+import type { FacesCleanupProgress, FacesFinished, FacesModelProgress, FacesProgress } from "./faces";
 import type { InstallState } from "./engine-install";
 import type { EngineProcState } from "./engine-process";
 import type { ImageExportDone, ImageExportProgress } from "./images";
 import type { ImageItem, Job, JobProgress } from "./jobs";
+import type { ProjectExportDone, ProjectExportProgress } from "./project-export";
 import type { LlmInstallState, LlmState } from "./llm";
 import type { DownloadState } from "./models";
 
@@ -43,6 +45,13 @@ export const onImageCreated = (handler: (image: ImageItem) => void) =>
 
 export const onImageDeleted = (handler: (payload: { ids: string[] }) => void) =>
   subscribe<{ ids: string[] }>("image://deleted", handler);
+
+/** プロジェクトの一括ダウンロードの進捗・結果(docs/56 §5)。 */
+export const onProjectExportProgress = (handler: (p: ProjectExportProgress) => void) =>
+  subscribe<ProjectExportProgress>("project-export://progress", handler);
+
+export const onProjectExportDone = (handler: (d: ProjectExportDone) => void) =>
+  subscribe<ProjectExportDone>("project-export://done", handler);
 
 /** プロジェクトの作成・更新・削除・並べ替え・件数の変化(docs/40 §7)。 */
 export const onProjectChanged = (handler: () => void) =>
@@ -168,3 +177,23 @@ export const onConvertItem = (handler: (r: ConvertItemResult) => void) =>
 
 export const onConvertFinished = (handler: (f: ConvertFinished) => void) =>
   subscribe<ConvertFinished>("convert://finished", handler);
+
+/** 画像の指定欄へのドラッグ&ドロップ(docs/55 §3.3)。座標は物理ピクセル。 */
+export const onInputDrag = (handler: (p: { phase: "over" | "leave"; x: number; y: number }) => void) =>
+  subscribe<{ phase: "over" | "leave"; x: number; y: number }>("input://drag", handler);
+
+export const onInputDrop = (handler: (p: { dropId: string; x: number; y: number }) => void) =>
+  subscribe<{ dropId: string; x: number; y: number }>("input://drop", handler);
+
+/** 顔で分類(docs/53)。 */
+export const onFacesProgress = (handler: (p: FacesProgress) => void) =>
+  subscribe<FacesProgress>("faces://progress", handler);
+
+export const onFacesFinished = (handler: (f: FacesFinished) => void) =>
+  subscribe<FacesFinished>("faces://finished", handler);
+
+export const onFacesModel = (handler: (p: FacesModelProgress) => void) =>
+  subscribe<FacesModelProgress>("faces://model", handler);
+
+export const onFacesCleanup = (handler: (p: FacesCleanupProgress) => void) =>
+  subscribe<FacesCleanupProgress>("faces://cleanup", handler);

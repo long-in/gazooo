@@ -95,6 +95,8 @@ ComfyUI のバージョンにより選択肢の形式が異なる(`[[...], {}]` 
 | `image_reveal` | `{ id }` | `void` | エクスプローラー / Finder で表示 |
 | `image_export_many` | `{ ids: string[] }` | `string \| null` | フォルダ選択ダイアログ → 選択画像の原寸を保存開始(`jobId`。キャンセルは `null`。最大 1000 枚。docs/44)。イベント `image-export://progress` `{ jobId, done, total }` / `image-export://done` `{ jobId, saved, failed, cancelled, error }` |
 | `image_export_cancel` | `{ jobId }` | `void` | 一括保存の中止 |
+| `image_count_non_favorite` | `{ scope? }` | `{ total: number; favorites: number }` | (v0.49・実装済み。docs/49)スコープ内のお気に入り以外・お気に入りの件数。確認ダイアログ用 |
+| `image_delete_non_favorite` | `{ scope?; expectedCount: number }` | `{ deleted: number; failed: number }` | (v0.49・実装済み。docs/49)スコープ内のお気に入り以外を削除(ファイルはゴミ箱へ)。実数が `expectedCount` を超えていたら何も消さず `STALE_COUNT` |
 | `image_export_open_dir` | – | `void` | 前回の一括保存の保存先を開く |
 
 ### 入力画像(v0.2、ControlNet の参照画像。設計: 10 §6)
@@ -102,7 +104,7 @@ ComfyUI のバージョンにより選択肢の形式が異なる(`[[...], {}]` 
 | コマンド | 引数 | 戻り値 | 説明 |
 |---|---|---|---|
 | `input_image_pick` | – | `InputImage \| null` | **Rust 側でファイル選択ダイアログを開き**、選ばれた PNG / JPEG を取り込む。キャンセル時は `null` |
-| `input_image_pick_many` | – | `InputImage[]` | **Rust 側でファイル選択ダイアログ(複数選択)を開き**、選ばれた PNG / JPEG をまとめて取り込む(顔の入れ替えの対象画像。docs/42)。1 回に最大 50 枚(超えた分は無視)。キャンセル時は空 |
+| `input_image_pick_many` | – | `InputImage[]` | **Rust 側でファイル選択ダイアログ(複数選択)を開き**、選ばれた PNG / JPEG をまとめて取り込む(顔の入れ替えの対象画像。docs/42)。1 回に最大 100 枚(超えた分は無視)。キャンセル時は空 |
 | `input_image_from_gallery` | `{ imageId: string }` | `InputImage` | ギャラリーの画像を参照画像として取り込む(`IMAGE_NOT_FOUND` あり) |
 | `input_image_get` | `{ path: string }` | `InputImage` | 既存の参照画像の情報を取得する(プリセット・再現の復元時に存在確認も兼ねる。無ければ `IMAGE_NOT_FOUND`) |
 | `mask_save` | リクエスト本文に PNG のバイト列(raw body) | `InputImage` | Inpaint のマスク(マスクエディタが描いた PNG)を検証し、グレースケール PNG として `inputs/` に保存する(v0.5。設計: 13 §3.4) |
@@ -203,17 +205,23 @@ type SettingsPatch = Partial<Settings>;
 - 型・検証・取得の仕様は 12 が正。`settings_update` は `engine.comfyui.models_dir` を受け付けない(`models_set_dir` で検証つきで変更)。
 - イベント `models://progress` / `models://done`(下記)。エラー: `MODELS_DIR_UNKNOWN` / `MODELS_NO_CONSENT` / `MODELS_HOST_NOT_ALLOWED` / `MODELS_DISK_FULL` / `MODELS_DOWNLOAD_FAILED` / `MODELS_HASH_MISMATCH` / `MODELS_ALREADY_INSTALLED` / `MODELS_NOT_FOUND`。
 
-### 保存先の変更(Q-11)
+### 保存先の変更とデータの移行(Q-11、v0.52 で改訂。設計: 51)
 
 | コマンド | 引数 | 戻り値 | 説明 |
 |---|---|---|---|
-| `storage_change_images_dir` | `{ newDir: string \| null; moveExisting: boolean }` | `{ moved: number; missing: number }` | 画像の保存先を変更する。`newDir = null` は既定(`{app_data}/images`)に戻す |
+| `storage_change_images_dir` | `{ scope: "global" \| "user"; newDir: string \| null }` | – | 画像の保存先を切り替える(**ファイルは移さない**)。`newDir = null` は、個別なら全体設定、全体なら標準値に戻す |
+| `storage_migration_plan` | `{ target: "imagesGlobal" \| "imagesUser" \| "models"; newDir: string \| null }` | `MigrationPlan` | 移行の内容を確認する(何も変更しない)。`newDir = null` は、全体なら標準値、個別なら全体設定に戻す(モデルでは不可) |
+| `storage_migration_start` | 同上 | `MigrationReport` | 移行を実行する(完了まで返らない)。成功すると移行先が保存先になる。事前確認はやり直す |
+| `storage_migration_cancel` | – | – | コピー中なら中止する |
+| `storage_migration_quit` | – | – | 中止して(切り替え以降なら完了を待って)アプリを終了する |
 
-- `moveExisting = true`: 既存画像(原寸・サムネイル)を新しい保存先へ **コピー → 検証 → 設定を切り替え → 旧ファイルを OS のゴミ箱へ移動** の順で行う。コピーに失敗したら、作ったコピーを削除して中止し、設定は変えない。`moved` はコピーしたファイル数、`missing` は元ファイルが無くスキップした数。
-- `moveExisting = false`: 設定だけを切り替える。**既存画像のファイルは旧フォルダに残るが、DB には保存先からの相対パスしか無いため、保存先を元に戻すまで表示できなくなる**(UI の確認ダイアログで明示する)。
-- 次の場合は実行しない: 新しい保存先が相対パス / 現在の保存先と入れ子(内側・外側)/ 書き込めない(`VALIDATION`、`details.field = "newDir"`)、生成ジョブが実行中(`JOB_INVALID_STATE`)。現在の保存先と同じなら何もしない(`moved = 0`)。
-- 成功時、新しい保存先を asset プロトコルのスコープに追加する。
-- 大量の画像では時間がかかる(進捗イベントは未提供。UI は処理中表示のみ)。
+- `MigrationPlan` / `MigrationReport` の形は [51 §7](51-storage-migration.md)、型の定義は `src/lib/tauri/storage.ts`。
+- イベント: `storage://migration-progress`(`{ phase: "copying" | "switching" | "cleaning"; doneBytes; totalBytes; doneFiles; totalFiles; currentFile? }`)、`storage://close-requested`(移行中にアプリを閉じようとした)。
+- エラー: `STORAGE_BUSY` / `STORAGE_CANCELLED` / `STORAGE_NO_SPACE` / `STORAGE_CONFLICT` / `VALIDATION`(`details.field = "newDir"`)。
+- 移行中は、画像・保存先・ComfyUI・ユーザーを変えるコマンドを `STORAGE_BUSY` で断る(対象の一覧は `commands/storage.rs`)。
+- `storage_change_images_dir` は、相対パス・書き込めない場所(`VALIDATION`)と、生成ジョブの実行中(`JOB_INVALID_STATE`)は実行しない。
+- 画像の保存先が変わったら、新しい保存先を asset プロトコルのスコープに追加する。
+
 ### ComfyUI の起動管理(v0.7、設計: 15 §7。承認済み)
 
 | コマンド | 引数 | 戻り値 |
@@ -349,3 +357,136 @@ type SettingsPatch = Partial<Settings>;
 - エラー: 出力先の未設定・書き込み不可は `VALIDATION`(`details.field = "outputDir"`)。
 - 既存コマンド: `input_image_pick`・`input_image_pick_many`・`input_image_from_gallery` の取り込み対象に WebP を加える(保存は従来どおり `inputs/<uuid>.png`)。
 - 詳細は [43-image-convert.md](43-image-convert.md) §8・§9。
+
+## 追記(v0.53・承認済み・実装済み): 全体設定と個別設定(52)
+
+| コマンド | 引数 | 戻り値 |
+|---|---|---|
+| `settings_scope_get` | – | 個別設定にしている組の一覧 |
+| `settings_scope_set` | `{ group; overridden: boolean }` | – (個別にすると全体の値を写す。戻すと個別の値を消す) |
+| `settings_scope_reset_global` | `{ group }` | – (全体設定の組を標準値に戻す) |
+| `user_delete_preview` | `{ id }` | 削除で一緒に消える画像フォルダ(`string \| null`) |
+
+- `group`: `theme` / `language` / `assistantConnection` / `assistantPrompt` / `assistantAutoDelete` / `translate` / `convert`。
+- `settings_get`・`assistant_status`・`assistant_prompt_*`・`translate_status`・`convert_settings_*`・`convert_pick_output_dir` に任意の引数 `scope` を、`settings_update`・`assistant_update`・`translate_update` の `patch` に `scope` を追加した。読み取りの `"global"` は全体の値、省略時は実際に使う値。書き込みの省略時は個別。個人の項目は `scope` に関係なくユーザーに保存する。
+- `settings_get({ scope: "global" })` は、ログイン前も呼べる。
+- `Settings` に `imagesRoot` を追加した。
+
+## 追記(v0.54・承認済み・一部実装済み): 顔で分類(53)
+
+段階 B・C・F で実装したコマンドと、類似画像(設計 57 の段階 B)で追加・変更したコマンドを示す。フォルダへの書き出しは段階 D で追加する。
+
+| コマンド | 引数 | 戻り値 |
+|---|---|---|
+| `faces_status` | – | `FacesStatus` |
+| `faces_model_download` | – | –(ONNX Runtime とモデルのうち足りないものを取得する。進捗と結果は `faces://model`) |
+| `faces_model_cancel` | – | –(途中のファイルは残し、次回は続きから取得する) |
+| `faces_pick_input_dir` | – | `FacesInput \| null`(ダイアログは Rust 側。キャンセルは `null`) |
+| `faces_analyze` | `{ faces: boolean; similar: boolean }` | `runId`(直前に選んだ対象を、指定した内容で解析する。前の結果は破棄する。両方 `false` は不可。ギャラリーは指定にかかわらず人物の分類だけ) |
+| `faces_similar_regroup` | `{ runId; level: "near" \| "similar" }` | `FacesResult`(類似画像を、解析し直さずに分け直す) |
+| `faces_image_thumbnail` | `{ runId; imageId }` | 画像の縮小版(長辺 256px 以下の JPEG。`ArrayBuffer`。類似画像を調べた場合だけ) |
+| `faces_cancel` | `{ runId }` | – |
+| `faces_discard` | – | –(解析を止め、対象フォルダと結果を破棄する) |
+| `faces_get_result` | – | `FacesResult \| null` |
+| `faces_regroup` | `{ strictness }`(0.30〜0.50) | `FacesResult` |
+| `faces_thumbnail` | `{ runId; faceId }` | 顔の切り出し画像(JPEG のバイト列。`ArrayBuffer`) |
+| `faces_rename_group` | `{ runId; number; name }` | `FacesResult`(空の名前は番号の名前に戻す) |
+| `faces_merge_groups` | `{ runId; numbers }`(2 つ以上) | `FacesResult`(最も小さい番号にまとめる) |
+| `faces_move_faces` | `{ runId; faceIds; target }`。`target` は `{ kind: "group"; number }` か `{ kind: "unclassified" }` | `FacesResult`(空になったグループは消える) |
+| `faces_image_preview` | `{ runId; imageId; full?: boolean }` | 写真(向きを反映した JPEG。`ArrayBuffer`)。長辺 1600px 以下。`full` が `true` なら元の解像度(類似画像の原寸の見比べ用) |
+| `faces_pick_cleanup_dir` | `{ runId }` | `string \| null`(類似画像の移動先。ダイアログは Rust 側。対象フォルダそのものは `VALIDATION`) |
+| `faces_cleanup_trash` | `{ runId; imageIds }` | `FacesCleanupOutcome`(OS のゴミ箱へ移す) |
+| `faces_cleanup_move` | `{ runId; imageIds }` | `FacesCleanupOutcome`(直前に選んだフォルダの直下へ移動する。上書きしない) |
+| `faces_cleanup_cancel` | `{ runId }` | –(実行中のゴミ箱への移動・移動を中止する。処理中の 1 ファイルは最後まで行う。取り消しは中止できない) |
+| `faces_cleanup_undo` | `{ runId }` | `FacesCleanupOutcome`(直前の移動を元に戻す。`done` は戻せた枚数) |
+| `faces_use_gallery` | `{ order: "newest" \| "oldest"; unassigned: boolean; projectIds: string[] }` | `FacesInput`(ログイン中のユーザーの、指定した範囲(未分類・プロジェクト。複数可)の画像を、合計で最大 1 万枚、解析の対象にする。範囲の指定がなければ `VALIDATION`(`details.field = "sources"`)、存在しないプロジェクトは `PROJECT_NOT_FOUND`) |
+| `faces_preview_assign` | `{ runId; plan }` | `{ newProjects; existingProjects; moving; remaining; moves: { projectId: string \| null; moving: number }[] }`(`moves` は移す枚数の、元の場所ごとの内訳) |
+| `faces_assign` | `{ runId; plan }` | `FacesResult`(`assigned` に結果) |
+| `faces_assign_undo` | `{ runId }` | `{ outcome: { restored; orphaned; deletedProjects; keptProjects }; result: FacesResult }` |
+
+```ts
+type FacesStatus = {
+  modelInstalled: boolean;                    // ONNX Runtime とモデルがそろっている
+  vcRuntime: { ok: boolean; found: string | null; required: string; installerUrl: string };  // ok が false なら解析できない。Windows 以外は常に true
+  downloadBytes: number;                      // これから取得する量(そろっていれば 0)
+  modelDownload: FacesModelProgress | null;   // 取得中だけ
+  input: FacesInput | null;
+  running: FacesProgress | null;
+  hasResult: boolean;
+};
+type FacesInput = {
+  source: "folder" | "gallery"; dir: string; images: number; subDirs: number; tooMany: boolean;
+  excluded: number;                           // ギャラリーで、上限を超えて対象外になる枚数
+  sources: (string | null)[];                 // ギャラリーで指定した範囲(null = 未分類。未分類が先頭)。フォルダは空
+};
+type FaceGroupPlan = {                        // 指定のないグループは振り分けない
+  number: number;
+  target: { kind: "new"; name: string } | { kind: "existing"; projectId: string } | { kind: "none" };
+};
+type FacesProgress = { runId: string; done: number; total: number; faces: number };
+type FacesFinished = { runId: string; outcome: "done" | "cancelled" | "failed"; error: string | null };
+type FacesModelProgress = {
+  phase: "downloading" | "verifying" | "done" | "cancelled" | "failed";
+  received: number; total: number; bytesPerSec: number | null;
+  error: { code: string; message: string } | null;
+};
+type FacesCleanupOutcome = {
+  done: number;
+  cancelled: number;                            // 中止して、処理しなかった枚数
+  skipped: { name: string; reason: string }[];  // 変えなかった画像と理由
+  result: FacesResult;
+};
+type FacesResult = {
+  runId: string; inputDir: string; strictness: number;
+  source: "folder" | "gallery";
+  sources: (string | null)[];                       // ギャラリーで指定した範囲(null = 未分類)。フォルダは空
+  assigned: { createdProjects: number; existingProjects: number; moved: number; unchanged: number } | null;
+  groups: { number: number; name: string | null; faceIds: number[] }[];  // 分けた直後は 2 個以上で、多い順に number が 1 から。修正しても number は変わらない
+  edited: boolean;                                  // 手で修正した(分け直すと消える)
+  unclassified: number[];                           // 1 個だけの顔の faceId
+  facesAnalyzed: boolean;                           // 人物の分類を調べた。false なら groups・unclassified・faces は空
+  undoableMoves: number;                            // faces_cleanup_undo で戻せる、直前の移動の枚数
+  similar: {                                        // 類似画像を調べていなければ null
+    level: "near" | "similar";                      // 解析の直後は "near"
+    groups: { imageIds: number[]; identical: number[][] }[];  // 2 枚以上の組。枚数の多い順。identical は中身が同じファイルの集まり。残すおすすめはフロントが基準に従って決める(57 §13.8)
+  } | null;
+  images: { id: number; name: string; width: number; height: number; faceIds: number[]; bytes: number; modifiedAt: number | null; removed: boolean; sharpness: number | null; projectId: string | null }[];  // projectId は、ギャラリーの画像の解析した時点の所属(未分類とフォルダは null)。name は相対パス。顔なしは faceIds が空。modifiedAt は Unix ミリ秒。sharpness は鮮明さ(ぼけの少なさの目安。類似画像を調べていなければ null)
+  faces: { id: number; imageId: number; bbox: [number, number, number, number] }[];  // 元の画像の px(左・上・右・下)
+  failed: { name: string; error: string }[];
+};
+```
+
+- 画像の `width`・`height` は、EXIF の向きを反映した後の値。
+- `name` が `null` のグループの名前(`人物01` など)は、`number` からフロントが作る。名前は 1〜60 文字で、大文字・小文字だけ違う名前の重複と、`_未分類`・`_顔なし` は使えない。
+- 整理した画像は `images[].removed` が `true` になり、`groups`・`unclassified` の顔と `similar.groups` から除かれる(1 枚以下の組は消える)。`images`・`faces` は番号で引くため、要素は残る。
+- 整理のコマンドは、類似画像を調べた結果だけで使える。組の画像のすべてを指定した場合と、組にない画像を指定した場合は、何も変えずに `VALIDATION`(`details.field = "imageIds"`)。実行の直前に、解析の後で変わったファイルと、組の残りが無くなった画像を除き、`skipped` で返す。
+- 整理中の `faces:` の修正・分け直し・整理・解析の開始は `VALIDATION`(`details.field = "analysis"`)。進み具合は `faces://cleanup`(`{ runId; done; total }`)。
+- 顔のモデルと Visual C++ ランタイムの確認は、`faces_analyze` の `faces` が `true` の場合だけ行う。
+- 同じ `strictness` での `faces_regroup` は、手での修正を残す。
+- `faces_image_preview` は、解析の後に変わった・削除されたファイルを `VALIDATION` にする。
+- イベント: `faces://progress`(`FacesProgress`。間引いて送る)・`faces://finished`(`FacesFinished`)・`faces://model`(`FacesModelProgress`)。破棄した解析のイベントは送らない。
+- エラー: 入力の不正は `VALIDATION`(`details.field = "inputDir" | "model" | "vcRuntime" | "analysis" | "strictness" | "faceId" | "faceIds" | "group" | "name" | "imageId" | "kinds" | "imageIds" | "cleanupDir" | "sources"`)。モデルの取得は `MODELS_*`(`MODELS_DOWNLOAD_FAILED`・`MODELS_HASH_MISMATCH`・`MODELS_HOST_NOT_ALLOWED`・`MODELS_DISK_FULL`・`MODELS_ALREADY_INSTALLED`)。
+- ログアウトすると、解析を止めて結果を破棄する。
+- `faces_assign` は 1 つのトランザクションで行い、実行の時点で元の場所(解析した時点の所属)にある画像だけを移す。行き先が元の場所と同じ画像は移さない。成功すると、移した先ごとに `image://moved`、続けて `project://changed` を送る。取り消しは、各画像を元の場所(元のプロジェクトが削除されていれば未分類。その枚数が `orphaned`)へ戻し、戻した先ごとに `image://moved` を送る。
+- 解析の範囲が 1 つのプロジェクトだけの場合、そのプロジェクトを振り分け先にした `faces_preview_assign`・`faces_assign` は `VALIDATION`(`details.field = "plan"`)。
+- 振り分けた結果は、取り消すまで、再実行・分け直し・修正を `VALIDATION`(`details.field = "analysis"`)にする。
+- 振り分け先の誤りは `VALIDATION`(`details.field = "plan" | "name"`)か `PROJECT_NOT_FOUND`。
+
+## 追記(v0.55): 画像指定欄のドラッグ&ドロップ(設計: 55)
+
+| 種別 | 名前 | 内容 |
+|---|---|---|
+| コマンド | `input_image_set_drop_accepting` | `{ on: boolean }`。画像の指定欄が画面にある間だけ `true`。`false` にすると保持中のドロップを破棄する |
+| コマンド | `input_image_import_drop` | `{ dropId: string, max: number }` → `{ images: InputImage[], failed: { name: string, message: string }[], folders: number, overflow: number }`。ファイル名の順に取り込む。`max` は 1〜100 に丸める。保存先の移行中は断る |
+| イベント | `input://drag` | `{ phase: "over" \| "leave", x: number, y: number }`(座標は物理ピクセル) |
+| イベント | `input://drop` | `{ dropId: string, x: number, y: number }` |
+
+- ファイルのパスはフロントエンドに渡さない・受け取らない。Rust は直近 1 回分のドロップだけをメモリに保持し、取り込みは 1 回限り。
+- 古い・不明な `dropId` は `VALIDATION`(`details.field = "dropId"`)。`failed[].name` はファイル名だけ。
+
+## 追記(v0.56・承認済み・実装済み): プロジェクトの一括ダウンロード
+
+- 新コマンド: `project_export_get_dir`(→ `string | null`)・`project_export_pick_dir`(Rust 側のフォルダ選択。→ `string | null`)・`project_export_start`(`{ projectIds, includeUnassigned }` → `{ jobId, total }`)・`project_export_cancel`(`{ jobId }`)・`project_export_open_dir`。保存先のパスは引数で受け取らない。
+- イベント: `project-export://progress`(`{ jobId, done, total, projectName }`)・`project-export://done`(`{ jobId, saved, skipped, failed: { projectName, fileName, error }[], failedCount, cancelled, error }`。`failed` は先頭 100 件まで)。
+- エラー: 対象が無い・実行中の二重開始は `VALIDATION`(`details.field = "projects"`)、保存先の不正・管理領域の内側は `VALIDATION`(`"outputDir"`)、存在しないプロジェクトは `PROJECT_NOT_FOUND`。データ移行中の `project_export_pick_dir` / `project_export_start` は `STORAGE_BUSY`。
+- 詳細は [56-project-download.md](56-project-download.md) §5。

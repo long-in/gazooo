@@ -18,8 +18,10 @@ import { useProjectStore } from "@/stores/project-store";
 import { useUiStore } from "@/stores/ui-store";
 
 import { DeleteConfirm } from "./delete-confirm";
+import { DeleteNonFavorites } from "./delete-non-favorites";
 import { GalleryGrid } from "./gallery-grid";
 import { GalleryScopePanel } from "./gallery-scope-panel";
+import { OrganizeByFaceButton } from "./organize-by-face-button";
 import { GalleryViewer } from "./gallery-viewer";
 import { ImageDetailSheet } from "./image-detail-sheet";
 import { useBulkExport } from "./use-bulk-export";
@@ -107,6 +109,8 @@ export function GalleryView() {
     }
   }
 
+  const onViewerLoadMore = useCallback(() => void loadMore(), [loadMore]);
+
   const ids = [...selected];
   const filtered = text.trim() !== "" || favoritesOnly;
   // 全プロジェクトを横断して見ているときだけ、画像の所属をチップで示す(docs/40 §5.2)
@@ -172,6 +176,9 @@ export function GalleryView() {
             </Button>
           ))}
         </div>
+        {activeScope === "unassigned" && <OrganizeByFaceButton place={null} />}
+        {typeof activeScope === "object" && <OrganizeByFaceButton place={activeScope.projectId} />}
+        <DeleteNonFavorites scopeName={heading.name} searching={text.trim() !== ""} favoritesScope={activeScope === "favorites"} />
       </div>
 
       {!viewerMode && selected.size > 0 && (
@@ -225,10 +232,12 @@ export function GalleryView() {
           selectedId={viewerId}
           hasMore={hasMore}
           loading={loading}
+          loadError={error}
           onSelect={setViewerId}
-          onLoadMore={() => void loadMore()}
+          onLoadMore={onViewerLoadMore}
           onOpen={open}
           onToggleFavorite={(img) => void bulk(() => setFavorite(img.id, !img.isFavorite))}
+          onSetFavorite={(img, value) => void bulk(() => setFavorite(img.id, value))}
           onDelete={setViewerDeleteId}
           showProject={showProject}
           onOpenProject={openProject}

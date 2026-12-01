@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, BookmarkCheck, Download, Images, type LucideIcon, Moon, Settings, Sparkles, Sun } from "lucide-react";
+import { ArrowRightLeft, BookmarkCheck, Download, Images, type LucideIcon, Moon, ScanFace, Settings, Sparkles, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -13,6 +13,7 @@ import { detectMac, modifierLabel } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 import { ImageTagDialog } from "@/components/generate/image-tag-dialog";
+import { MigrationDialog } from "@/components/storage/migration-dialog";
 import { UserMenu } from "@/components/users/user-menu";
 
 import { StatusBar } from "./status-bar";
@@ -24,6 +25,7 @@ const NAV_ITEMS: { href: string; labelKey: MessageKey; icon: LucideIcon }[] = [
   { href: "/presets", labelKey: "nav.presets", icon: BookmarkCheck },
   { href: "/models", labelKey: "nav.models", icon: Download },
   { href: "/convert", labelKey: "nav.convert", icon: ArrowRightLeft },
+  { href: "/faces", labelKey: "nav.faces", icon: ScanFace },
   { href: "/settings", labelKey: "nav.settings", icon: Settings },
 ];
 
@@ -98,6 +100,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </header>
           <main className="min-h-0 flex-1 overflow-y-auto bg-canvas">{children}</main>
           <ImageTagDialog />
+          <MigrationDialog />
         </div>
       </div>
       <StatusBar />
