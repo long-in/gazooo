@@ -974,6 +974,7 @@ export const en: Record<MessageKey, string> = {
     "The source of randomness. The same seed and settings give nearly the same picture, so fix it to compare other settings.",
   "help.count": "How many images to create per submission (the seed changes for each).",
   "help.batch": "How many images one job makes at once. More uses more memory.",
+  "help.batch.faceSwap": "Face swap makes one image per job. Use the queue count to make more.",
   "help.img2img.denoise":
     "How far to move away from the source image. Low stays close to it; high becomes a different picture.",
   "help.inpaint.denoise": "How much to redraw the masked area. 0.6–0.8 is typical.",
