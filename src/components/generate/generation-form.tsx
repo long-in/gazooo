@@ -672,8 +672,22 @@ export function GenerationForm() {
         </label>
       </Field>
 
-      <Field label={t("generate.batch")} htmlFor="batch" error={err("batchSize")} help={t("help.batch")}>
-        <NumberInput id="batch" value={params.batchSize} min={1} max={8} step={1} invalid={!!err("batchSize")} onChange={(n) => patch({ batchSize: Math.trunc(n) })} />
+      <Field
+        label={t("generate.batch")}
+        htmlFor="batch"
+        error={err("batchSize")}
+        help={faceSwapOn ? t("help.batch.faceSwap") : t("help.batch")}
+      >
+        <NumberInput
+          id="batch"
+          value={faceSwapOn ? 1 : params.batchSize}
+          min={1}
+          max={8}
+          step={1}
+          disabled={faceSwapOn}
+          invalid={!!err("batchSize")}
+          onChange={(n) => patch({ batchSize: Math.trunc(n) })}
+        />
       </Field>
         </Section>
       )}
